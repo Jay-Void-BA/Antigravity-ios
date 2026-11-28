@@ -89,7 +89,9 @@ final class TerminalEmulator: ObservableObject {
 
     /// Feed raw terminal output data. Thread-safe — dispatches to main for publishing.
     func feed(_ data: Data) {
-        parser.feed(data) { [self] action in
+        parser.feed(data) { [self] bytes in
+            activeBuffer.writeASCII(bytes, style: cursorStyle, autoWrap: autoWrap)
+        } action: { [self] action in
             handleAction(action)
         }
         // Single version bump per feed call (batched)
@@ -335,7 +337,7 @@ final class TerminalEmulator: ObservableObject {
 
         // -- Tab --
         case "I": // CHT — Cursor Horizontal Tab
-            let count = max(1, params.first ?? 1)
+            let count = min(cols, max(1, params.first ?? 1))
             for _ in 0..<count {
                 buf.tabForward()
             }

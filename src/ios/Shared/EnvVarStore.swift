@@ -5,6 +5,7 @@
 
 import Foundation
 import Combine
+import Security
 
 struct EnvVarItem: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
@@ -22,9 +23,29 @@ final class EnvVarStore: ObservableObject {
     }
 
     private let storageKey = "antigravity.envVars.v1"
+    private let logger = AppLogger(category: "Environment")
 
     private init() {
-        load()
+        var request = keychainKey
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var stored: CFTypeRef?
+        let status = SecItemCopyMatching(request as CFDictionary, &stored)
+        if status == errSecSuccess, let data = stored as? Data,
+           let decoded = try? JSONDecoder().decode([EnvVarItem].self, from: data) {
+            items = decoded
+            UserDefaults.standard.removeObject(forKey: storageKey)
+        } else if status == errSecItemNotFound,
+                  let data = UserDefaults.standard.data(forKey: storageKey),
+                  let decoded = try? JSONDecoder().decode([EnvVarItem].self, from: data) {
+            items = decoded
+            if writeToKeychain(data) {
+                UserDefaults.standard.removeObject(forKey: storageKey)
+            }
+        } else if status != errSecItemNotFound {
+            logger.warning("Environment variables could not be loaded from Keychain")
+        }
+        syncToKernel()
     }
 
     func allAsDict() -> [String: String] {
@@ -39,18 +60,18 @@ final class EnvVarStore: ObservableObject {
 
     func setValue(_ value: String, forKey key: String, isSecret: Bool = false) {
         if let idx = items.firstIndex(where: { $0.key == key }) {
-            items[idx].value = value
-            items[idx].isEnabled = true
-            items[idx].isSecret = isSecret
+            var item = items[idx]
+            item.value = value
+            item.isEnabled = true
+            item.isSecret = isSecret
+            items[idx] = item
         } else {
             items.append(EnvVarItem(key: key, value: value, isEnabled: true, isSecret: isSecret))
         }
-        syncToKernel()
     }
 
     func remove(key: String) {
         items.removeAll { $0.key == key }
-        syncToKernel()
     }
 
     func value(forKey key: String) -> String? {
@@ -61,17 +82,33 @@ final class EnvVarStore: ObservableObject {
         ISHKernel.shared.customEnvironment = allAsDict()
     }
 
-    private func load() {
-        guard let data = UserDefaults.standard.data(forKey: storageKey),
-              let decoded = try? JSONDecoder().decode([EnvVarItem].self, from: data) else {
-            return
+    private var keychainKey: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "io.github.jayvoidba.antigravity.environment",
+            kSecAttrAccount as String: storageKey
+        ]
+    }
+
+    private func writeToKeychain(_ data: Data) -> Bool {
+        let key = keychainKey
+        let attrs: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updated = SecItemUpdate(key as CFDictionary, attrs as CFDictionary)
+        let status = updated == errSecItemNotFound
+            ? SecItemAdd(key.merging(attrs) { _, new in new } as CFDictionary, nil)
+            : updated
+        if status != errSecSuccess {
+            logger.warning("Environment variables could not be saved to Keychain (\(status))")
         }
-        items = decoded
+        return status == errSecSuccess
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(data, forKey: storageKey)
+        if let data = try? JSONEncoder().encode(items), writeToKeychain(data) {
+            UserDefaults.standard.removeObject(forKey: storageKey)
         }
         syncToKernel()
     }

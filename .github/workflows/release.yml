@@ -32,6 +32,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 180
     env:
+      BUNDLE_AGY: "0"
       INPUT_BUMP: ${{ inputs.bump }}
       INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
       INPUT_DRAFT: ${{ inputs.draft }}
@@ -92,11 +93,17 @@ jobs:
       - name: Test ACP approval routing and tool results
         run: bash scripts/test-acp-client.sh
 
+      - name: Set up pinned Rust and Zig toolchains
+        run: bash scripts/setup-native-ci.sh
+
       - name: Build iSH-ARM64 static libraries for iOS
         run: ./deps/build_ish.sh release
 
-      - name: Build Alpine 3.21 aarch64 + Antigravity CLI rootfs
+      - name: Build Alpine aarch64 root filesystem
         run: ./deps/prepare_alpine_rootfs.sh
+
+      - name: Test native ZIP extraction and terminal rendering
+        run: bash scripts/test-native.sh deps/resources/alpine-rootfs.zip
 
       - name: Smoke-test Alpine + Antigravity CLI inside iSH-ARM64
         run: ./scripts/test-guest-agy.sh
@@ -129,6 +136,10 @@ jobs:
           app="build/Antigravity.xcarchive/Products/Applications/Antigravity.app"
           test -d "$app" || { echo "::error::Archive produced no Antigravity.app"; exit 1; }
           test -f "$app/alpine-rootfs.zip" || { echo "::error::alpine-rootfs.zip missing from app bundle"; exit 1; }
+          test -f "$app/alpine-packages.json"
+          test -f "$app/LICENSES/Rust-MIT.txt"
+          test -f "$app/LICENSES/Zig-MIT.txt"
+          test "$(cat "$app/agy-version.txt")" = on-demand
 
           got_v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
           got_b=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")
@@ -149,6 +160,13 @@ jobs:
           printf 'ipa=%s\n' "$ipa" >> "$GITHUB_OUTPUT"
           printf 'size=%s\n' "$size" >> "$GITHUB_OUTPUT"
 
+      - name: Package corresponding app and iSH source
+        run: |
+          set -euo pipefail
+          stem="Antigravity-${{ steps.version.outputs.version }}-${{ steps.version.outputs.build }}"
+          bash scripts/package-source.sh "build/$stem-source.tar.gz" "$stem"
+          cp deps/resources/alpine-packages.json "build/$stem-alpine-packages.json"
+
       - name: Write release manifest
         run: |
           set -euo pipefail
@@ -157,13 +175,18 @@ jobs:
           B="${{ steps.version.outputs.build }}"
           ipa="${{ steps.package.outputs.ipa }}"
           agy_ver="$(cat deps/resources/agy-version.txt 2>/dev/null || echo unknown)"
+          alpine_ver="$(cat deps/resources/alpine-rootfs/data/etc/alpine-release)"
+          stem="build/Antigravity-${V}-${B}"
           cat > "releases/${V}-build${B}.json" <<JSON
           {
             "version": "${V}",
             "build": ${B},
             "commit": "${GITHUB_SHA}",
             "agy_version": "${agy_ver}",
+            "alpine_release": "${alpine_ver}",
             "ipa_sha256": "$(cut -d' ' -f1 "$ipa.sha256")",
+            "source_sha256": "$(shasum -a 256 "$stem-source.tar.gz" | cut -d' ' -f1)",
+            "alpine_packages_sha256": "$(shasum -a 256 "$stem-alpine-packages.json" | cut -d' ' -f1)",
             "ipa_size": "${{ steps.package.outputs.size }}",
             "distribution": "unsigned",
             "xcode": "$(xcodebuild -version | sed -n 1p)",
@@ -179,6 +202,8 @@ jobs:
           path: |
             build/*.ipa
             build/*.sha256
+            build/*-source.tar.gz
+            build/*-alpine-packages.json
             releases/*.json
           if-no-files-found: error
           retention-days: 14
@@ -211,6 +236,8 @@ jobs:
           TAG="${{ steps.version.outputs.tag }}"
           ipa="${{ steps.package.outputs.ipa }}"
           manifest="releases/${V}-build${B}.json"
+          stem="build/Antigravity-${V}-${B}"
+          alpine_ver="$(cat deps/resources/alpine-rootfs/data/etc/alpine-release)"
           sha="$(cut -d' ' -f1 "$ipa.sha256")"
           size="${{ steps.package.outputs.size }}"
           agy_ver="$(cat deps/resources/agy-version.txt 2>/dev/null || echo latest)"
@@ -228,10 +255,10 @@ jobs:
           cat > build/release-notes.md <<EOF
           ## Antigravity for iOS ${V} (build ${B})
 
-          On-device **Antigravity CLI (\`agy\`)** client running locally inside an embedded **Alpine Linux 3.21 aarch64** environment powered by [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), with a native SwiftUI interface inspired by [OpenMinis](https://github.com/OpenMinis/OpenMinis) and full multi-language UI (English, 简体中文, 繁體中文, 日本語, 한국어).
+          On-device **Antigravity CLI (\`agy\`)** client running locally inside **Alpine Linux ${alpine_ver} aarch64** on [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64).
 
           > **Unsigned IPA (GPL-3.0)**: Re-sign with your own Apple ID using **SideStore**, **AltStore**, **Sideloadly**, or install directly with **TrollStore**.
-          > **License Cleanliness**: Public release IPAs ship only open-source components (iOS App + iSH-ARM64 + Alpine Linux 3.21). Google's proprietary \`agy\` binary is **not** bundled; the app downloads the official \`linux_arm64_musl\` binary directly from Google onto your device with SHA-512 verification on first launch.
+          > The app downloads the official \`linux_arm64_musl\` binary directly from Google with SHA-512 verification. The release assets include the app and iSH source snapshot, the Alpine package and source-revision inventory, and the build manifest.
 
           ### Installation
           1. Download \`Antigravity-${V}-${B}-unsigned.ipa\`.
@@ -243,7 +270,7 @@ jobs:
           ### Build Details
           - **Version**: \`${V}\` (build \`${B}\`)
           - **Antigravity CLI**: \`${agy_ver}\` (CI-verified against latest official \`linux_arm64_musl\` inside \`iSH-ARM64\`)
-          - **Guest OS**: Alpine Linux 3.21 (\`aarch64\`) on \`OpenMinis/ish-arm64\`
+          - **Guest OS** Alpine Linux ${alpine_ver} (\`aarch64\`) on \`OpenMinis/ish-arm64\`
           - **License**: GNU GPL v3.0 (see \`LICENSE\`, \`LICENSE.IOS\`, and \`THIRD_PARTY_LICENSES.md\`)
           - **IPA**: \`Antigravity-${V}-${B}-unsigned.ipa\` (${size})
           - **SHA-256**: \`${sha}\`
@@ -258,7 +285,8 @@ jobs:
           args=(--verify-tag --title "Antigravity iOS ${V} (build ${B})" --notes-file build/release-notes.md)
           if [ "$GITHUB_REF_TYPE" = tag ]; then args+=(--prerelease --latest=false); fi
           if [ "${INPUT_DRAFT}" = "true" ]; then args+=(--draft); fi
-          gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" "${args[@]}"
+          gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" \
+            "$stem-source.tar.gz" "$stem-alpine-packages.json" "${args[@]}"
 
           {
             echo "### Antigravity iOS ${V} (build ${B})"

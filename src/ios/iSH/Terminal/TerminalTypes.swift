@@ -6,7 +6,10 @@
 //  Data structures for the terminal emulator
 //
 
+import Foundation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 // MARK: - Colors
 
@@ -18,6 +21,7 @@ enum TerminalColor: Equatable {
 }
 
 /// Standard xterm 256-color palette
+#if canImport(UIKit)
 struct TerminalPalette {
     static let colors: [UIColor] = {
         var palette = [UIColor]()
@@ -86,6 +90,7 @@ struct TerminalPalette {
         }
     }
 }
+#endif
 
 // MARK: - Text Attributes
 
@@ -178,6 +183,17 @@ struct TerminalCell: Equatable {
     }
 
     static let blank = TerminalCell()
+    private static let asciiCells: [TerminalCell] = (0x20...0x7E).map {
+        TerminalCell(character: Character(UnicodeScalar(UInt8($0))))
+    }
+
+    static func ascii(_ byte: UInt8, style: CursorStyle) -> TerminalCell {
+        var cell = asciiCells[Int(byte) - 0x20]
+        cell.foreground = style.foreground
+        cell.background = style.background
+        cell.attributes = style.attributes
+        return cell
+    }
 }
 
 // MARK: - Cursor

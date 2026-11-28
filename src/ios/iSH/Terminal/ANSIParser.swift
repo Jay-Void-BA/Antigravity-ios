@@ -46,6 +46,8 @@ final class ANSIParser {
         case csiIntermediate
         case oscString
         case oscParam
+        case discardCSI
+        case discardOSC
     }
 
     private var state: State = .ground
@@ -58,8 +60,9 @@ final class ANSIParser {
 
     // OSC accumulation
     private var oscCommand: Int = 0
-    private var oscPayload: String = ""
-    private var oscHasCommand: Bool = false
+    private var oscPayload: [UInt8] = []
+    private static let maxOSCBytes = 64 * 1024
+    private static let maxCSIParameters = 256
 
     // ESC intermediate
     private var escIntermediate: Character?
@@ -69,9 +72,24 @@ final class ANSIParser {
     private var utf8Remaining: Int = 0
 
     /// Feed raw data to the parser, emitting actions via the callback
-    func feed(_ data: Data, action: (ParsedAction) -> Void) {
-        for byte in data {
-            processByte(byte, action: action)
+    func feed(_ data: Data, printable: (UnsafeBufferPointer<UInt8>) -> Void,
+              action: (ParsedAction) -> Void) {
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            guard let base = bytes.baseAddress else { return }
+            var offset = 0
+            while offset < bytes.count {
+                if state == .ground, utf8Remaining == 0, bytes.count - offset >= 16,
+                   (0x20...0x7E).contains(bytes[offset]) {
+                    let start = base.advanced(by: offset)
+                    let count = agy_printable_ascii_prefix(start, bytes.count - offset)
+                    printable(UnsafeBufferPointer(start: start, count: count))
+                    offset += count
+                } else {
+                    processByte(bytes[offset], action: action)
+                    offset += 1
+                }
+            }
         }
     }
 
@@ -90,8 +108,7 @@ final class ANSIParser {
         hasParam = false
         csiIntermediate = nil
         oscCommand = 0
-        oscPayload = ""
-        oscHasCommand = false
+        oscPayload.removeAll()
         escIntermediate = nil
         utf8Buffer = []
         utf8Remaining = 0
@@ -137,6 +154,12 @@ final class ANSIParser {
             processOSCParam(byte, action: action)
         case .oscString:
             processOSCString(byte, action: action)
+        case .discardCSI:
+            if byte == 0x1B { state = .escape }
+            else if (0x40...0x7E).contains(byte) { state = .ground }
+        case .discardOSC:
+            if byte == 0x1B { state = .escape }
+            else if byte == 0x07 { state = .ground }
         }
     }
 
@@ -186,8 +209,7 @@ final class ANSIParser {
         case 0x5D: // ]  → OSC
             state = .oscParam
             oscCommand = 0
-            oscPayload = ""
-            oscHasCommand = false
+            oscPayload.removeAll(keepingCapacity: true)
         case 0x20...0x2F: // SP to /  → intermediate
             escIntermediate = Character(UnicodeScalar(byte))
             state = .escapeIntermediate
@@ -254,9 +276,13 @@ final class ANSIParser {
     private func processCSIParam(_ byte: UInt8, action: (ParsedAction) -> Void) {
         switch byte {
         case 0x30...0x39: // 0-9
-            currentParam = currentParam * 10 + Int(byte - 0x30)
+            currentParam = min(Int(Int32.max), currentParam * 10 + Int(byte - 0x30))
             hasParam = true
         case 0x3B: // ;
+            guard csiParams.count < Self.maxCSIParameters - 1 else {
+                state = .discardCSI
+                return
+            }
             csiParams.append(hasParam ? currentParam : 0)
             currentParam = 0
             hasParam = false
@@ -316,16 +342,15 @@ final class ANSIParser {
     private func processOSCParam(_ byte: UInt8, action: (ParsedAction) -> Void) {
         switch byte {
         case 0x30...0x39: // 0-9
-            oscCommand = oscCommand * 10 + Int(byte - 0x30)
-            oscHasCommand = true
+            oscCommand = min(Int(Int32.max), oscCommand * 10 + Int(byte - 0x30))
         case 0x3B: // ;
             state = .oscString
         case 0x07: // BEL — string terminator
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            dispatchOSC(action)
             state = .ground
         case 0x1B: // ESC — possible ST (ESC \)
             // We handle this by peeking; for simplicity, just dispatch
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            dispatchOSC(action)
             state = .escape
         default:
             state = .ground
@@ -335,17 +360,25 @@ final class ANSIParser {
     private func processOSCString(_ byte: UInt8, action: (ParsedAction) -> Void) {
         switch byte {
         case 0x07: // BEL — string terminator
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            dispatchOSC(action)
             state = .ground
         case 0x1B: // ESC — possible ST
-            action(.oscDispatch(command: oscCommand, payload: oscPayload))
+            dispatchOSC(action)
             state = .escape
         case 0x20...0x7E, 0x80...0xFF:
-            // Printable or high byte — accumulate
-            oscPayload.append(Character(UnicodeScalar(byte)))
+            guard oscPayload.count < Self.maxOSCBytes else {
+                oscPayload.removeAll(keepingCapacity: true)
+                state = .discardOSC
+                return
+            }
+            oscPayload.append(byte)
         default:
             // Control chars in OSC — ignore
             break
         }
+    }
+
+    private func dispatchOSC(_ action: (ParsedAction) -> Void) {
+        action(.oscDispatch(command: oscCommand, payload: String(decoding: oscPayload, as: UTF8.self)))
     }
 }

@@ -55,7 +55,7 @@ check_prerequisites() {
 
 init_submodules() {
     cd "$ISH_DIR"
-    if [ ! -d "deps/libapps/.git" ] && [ ! -f "deps/libapps/.git" ]; then
+    if [ ! -f "deps/libapps/LICENSE" ] || [ ! -f "deps/libarchive/COPYING" ]; then
         git submodule update --init --recursive
     fi
     python3 "$SCRIPT_DIR/patch_ish.py" "$ISH_DIR"
@@ -250,6 +250,7 @@ main() {
         setup_cross_compile
         build_ish
         copy_libs
+        bash "$SCRIPT_DIR/build_native.sh" "$PLATFORM" "$PLATFORM_LIBS"
         if [ "$PLATFORM" == "iphoneos" ] || [ ! -f "$OUTPUT_INCLUDE/ish/ish.h" ]; then
             copy_outputs
             create_umbrella_header

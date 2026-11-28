@@ -12,17 +12,23 @@ iOS iSH bridge / VT100 terminal components from `OpenMinis/OpenMinis`, both lice
 | --- | --- | --- | --- |
 | **iSH-ARM64** | [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64) (fork of [ish-app/ish](https://github.com/ish-app/ish)) | **GPL-3.0** (post-`0e3a414` contributions also GPL-2.0) + [`LICENSE.IOS`](LICENSE.IOS) | Git submodule at `deps/ish`, compiled and statically linked into the app (`libish.a`, `libish_emu.a`, `libfakefs.a`, `libish_aot.a`). Build-time compatibility patches in `deps/patch_ish.py` are released under GPL-3.0. |
 | **OpenMinis** | [OpenMinis/OpenMinis](https://github.com/OpenMinis/OpenMinis) | **GPL-3.0** | Reference UI design and adapted iOS iSH kernel/shell bridge (`src/ios/iSH/`) and VT100/ANSI terminal emulator (`src/ios/iSH/Terminal/`). Modified files carry modification notices per GPL-3.0 §5(a). |
+| **Rust core and compiler support** | [Rust 1.91.1](https://github.com/rust-lang/rust/tree/1.91.1) | [MIT](LICENSES/Rust-MIT.txt) or [Apache-2.0](LICENSES/Rust-Apache-2.0.txt) | The ZIP parser uses core without Cargo dependencies. The Rust toolchain supplies the static library's compiler support. |
+| **Zig** | [Zig 0.14.1](https://github.com/ziglang/zig/tree/0.14.1) | [MIT](LICENSES/Zig-MIT.txt) | Builds the terminal scan object. The program uses Zig standard-library panic handling and has no external Zig packages. |
+
+The Rust and Zig source files in `src/native` are GPL-3.0-only. The combined iOS app uses iSH under GPLv3 and includes the permissive notices in `LICENSES/`. The GitHub Release source snapshot includes the app build scripts and the exact iSH, libapps and libarchive revisions used by the build. The iSH-specific App Store permission in `LICENSE.IOS` is scoped to the iSH copyright holders' contributions.
 
 ---
 
 ## 2. Bundled Guest Root Filesystem (Mere Aggregation — GPL-3.0 §5)
 
-Public builds bundle an **Alpine Linux 3.21 (`aarch64`)** root filesystem archive (`alpine-rootfs.zip`) built reproducibly by `deps/prepare_alpine_rootfs.sh`. The programs inside `alpine-rootfs.zip` are independent Linux executables invoked as separate guest processes inside the emulated Alpine environment and are **not** linked into the iOS host binary; under GPL-3.0 §5 they constitute a mere aggregate, so GPL-2.0-only guest binaries (such as BusyBox and Git) do not conflict with the GPL-3.0 host application.
+Public builds bundle an **Alpine Linux 3.24 (`aarch64`)** root filesystem. `deps/prepare_alpine_rootfs.sh` verifies the base image's SHA-256 and uses Alpine's repositories for the package set. The programs inside `alpine-rootfs.zip` execute as independent guest programs. This distribution treats the rootfs and iOS application as an aggregate under GPL-3.0 §5. Each guest package carries its own redistribution terms, including its own source and notice requirements.
 
 | Guest Package Set | Upstream & Corresponding Source | License |
 | --- | --- | --- |
-| **Alpine Linux 3.21 (`aarch64`) base (`musl`, `busybox`, `apk-tools`, `ca-certificates`, `openssl`)** | [alpinelinux.org](https://alpinelinux.org) — Corresponding source: [Alpine aports 3.21-stable](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.21-stable) | MIT (`musl`), GPL-2.0-only (`busybox`, `apk-tools`), Apache-2.0 (`openssl`) |
-| **Preinstalled CLI tools (`bash`, `curl`, `git`, `jq`, `openssh-client`, `python3`, `py3-pip`, `ripgrep`, `tar`, `gzip`)** | Exact installed package versions are recorded in `alpine-packages.txt` bundled inside the app and release manifest; corresponding sources are published at [Alpine aports 3.21-stable](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.21-stable) and each upstream project. | GPL-3.0-or-later (`bash`, `tar`, `gzip`), GPL-2.0-only (`git`), MIT/curl (`curl`, `jq`, `ripgrep`), BSD (`openssh`), PSF-2.0 (`python3`) |
+| **Alpine base** | [Alpine aports 3.24-stable](https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable) | The installed package inventory records the declared license of each component, including musl, BusyBox, apk-tools and OpenSSL. |
+| **Guest tools and dependencies** | Each release includes `*-alpine-packages.json` with the exact package, version, origin, upstream address and the aports commit where available. Match the `origin` to its directory in aports and use that revision's APKBUILD to find the upstream source archives and Alpine patches. | Use each package's license expression from the inventory. |
+
+The app and iSH source snapshot covers those projects. The Alpine inventory points to guest recipes and upstream sources. Redistributors should keep the corresponding guest source available under the applicable package terms, including when an upstream file moves.
 
 ---
 
@@ -36,7 +42,7 @@ Public builds bundle an **Alpine Linux 3.21 (`aarch64`)** root filesystem archiv
 
 ## 4. Apple System Libraries
 
-The iOS app links Apple SDK system frameworks (`SwiftUI`, `UIKit`, `Foundation`, `Network`, `Compression`, `SafariServices`, `PhotosUI`, `Speech`, `AVFoundation`, `UserNotifications`, `SystemConfiguration`, `Security`, `CryptoKit`, `libsqlite3`, `libresolv`), which are excluded from Corresponding Source as **System Libraries** under GPL-3.0 §1.
+The iOS app links Apple SDK system frameworks (`SwiftUI`, `UIKit`, `Foundation`, `Network`, `Compression`, `SafariServices`, `PhotosUI`, `Speech`, `AVFoundation`, `UserNotifications`, `SystemConfiguration`, `Security`, `CryptoKit`, `libsqlite3`, `libresolv`, `libz`), which are excluded from Corresponding Source as **System Libraries** under GPL-3.0 §1.
 
 ---
 

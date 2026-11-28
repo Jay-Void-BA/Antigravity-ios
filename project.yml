@@ -50,6 +50,8 @@ targets:
       - path: deps/resources/alpine-packages.txt
         buildPhase: resources
         optional: true
+      - path: deps/resources/alpine-packages.json
+        buildPhase: resources
       - path: deps/resources/RootfsPatch.bundle
         type: folder
         buildPhase: resources
@@ -59,6 +61,9 @@ targets:
       - path: LICENSE.IOS
         buildPhase: resources
       - path: THIRD_PARTY_LICENSES.md
+        buildPhase: resources
+      - path: LICENSES
+        type: folder
         buildPhase: resources
     settings:
       base:
@@ -93,6 +98,9 @@ targets:
           - "-lish_emu"
           - "-lish"
           - "-lfakefs"
+          - "-lagy_zip"
+          - "-lagy_terminal"
+          - "-lz"
           - "-force_load"
           - "$(SRCROOT)/deps/libs/libish_aot.a"
           - "-lsqlite3"
@@ -102,6 +110,9 @@ targets:
           - "-lish_emu"
           - "-lish"
           - "-lfakefs"
+          - "-lagy_zip"
+          - "-lagy_terminal"
+          - "-lz"
           - "-force_load"
           - "$(SRCROOT)/deps/libs/iphonesimulator/libish_aot.a"
           - "-lsqlite3"

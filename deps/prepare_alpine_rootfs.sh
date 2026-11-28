@@ -4,8 +4,8 @@ set -euo pipefail
 # ============================================================================
 # Alpine Linux aarch64 + Antigravity CLI Rootfs Builder for iSH-ARM64
 #
-# Builds the bundled Alpine 3.21 aarch64 fakefs image containing:
-#   - Alpine 3.21 minirootfs (aarch64)
+# Builds the bundled Alpine aarch64 fakefs image containing:
+#   - Alpine minirootfs (aarch64)
 #   - Core CLI tools: bash, ca-certificates, curl, git, jq, openssh-client, python3
 #   - Official Google Antigravity CLI (linux_arm64_musl, SHA-512 verified)
 #
@@ -21,8 +21,8 @@ ISH_DIR="$SCRIPT_DIR/ish"
 OUTPUT_DIR="$SCRIPT_DIR/resources"
 CACHE_DIR="$SCRIPT_DIR/.cache"
 
-ALPINE_VERSION="${ALPINE_VERSION:-3.21}"
-ALPINE_MINOR="${ALPINE_MINOR:-0}"
+ALPINE_VERSION="${ALPINE_VERSION:-3.24}"
+ALPINE_MINOR="${ALPINE_MINOR:-4}"
 ALPINE_ARCH="aarch64"
 ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 AGY_MANIFEST_URL="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64_musl.json"
@@ -77,11 +77,22 @@ download_alpine() {
     local ROOTFS_FILE="alpine-minirootfs-${ALPINE_VERSION}.${ALPINE_MINOR}-${ALPINE_ARCH}.tar.gz"
     local ROOTFS_PATH="$CACHE_DIR/$ROOTFS_FILE"
     local ROOTFS_URL="${ALPINE_MIRROR}/v${ALPINE_VERSION}/releases/${ALPINE_ARCH}/${ROOTFS_FILE}"
-    if [ ! -f "$ROOTFS_PATH" ]; then
-        log "Downloading $ROOTFS_URL..."
-        curl -fsSL -o "$ROOTFS_PATH" "$ROOTFS_URL"
+    local expected actual
+    expected="$(curl -fsSL --proto '=https' --proto-redir '=https' "$ROOTFS_URL.sha256" | awk 'NR==1 { print tolower($1) }')"
+    [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "Invalid Alpine SHA-256 metadata"
+    actual=""
+    if [ -f "$ROOTFS_PATH" ]; then
+        actual="$(shasum -a 256 "$ROOTFS_PATH" | awk '{ print $1 }')"
     fi
-    ok "Alpine minirootfs ready ($(du -h "$ROOTFS_PATH" | cut -f1))"
+    if [ "$actual" != "$expected" ]; then
+        log "Downloading $ROOTFS_URL..."
+        curl -fsSL --proto '=https' --proto-redir '=https' -o "$ROOTFS_PATH.part" "$ROOTFS_URL"
+        actual="$(shasum -a 256 "$ROOTFS_PATH.part" | awk '{ print $1 }')"
+        [ "$actual" = "$expected" ] || fail "Alpine minirootfs SHA-256 mismatch"
+        mv "$ROOTFS_PATH.part" "$ROOTFS_PATH"
+    fi
+    printf '%s\n' "$expected" > "$CACHE_DIR/$ROOTFS_FILE.sha256"
+    ok "Alpine minirootfs SHA-256 verified ($(du -h "$ROOTFS_PATH" | cut -f1))"
 }
 
 create_fakefs() {
@@ -103,16 +114,14 @@ provision_guest_packages() {
     local OUTPUT_ROOTFS="$OUTPUT_DIR/alpine-rootfs"
 
     log "Installing Alpine packages inside iSH-ARM64 guest..."
-    "$ISH_BIN" -f "$OUTPUT_ROOTFS" /bin/sh <<'GUEST_EOF'
+    "$ISH_BIN" -f "$OUTPUT_ROOTFS" /bin/sh -s -- "$ALPINE_VERSION" <<'GUEST_EOF'
 set -e
 printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf
-cat > /etc/apk/repositories <<'REPOS'
-https://dl-cdn.alpinelinux.org/alpine/v3.21/main
-https://dl-cdn.alpinelinux.org/alpine/v3.21/community
-REPOS
+printf 'https://dl-cdn.alpinelinux.org/alpine/v%s/main\nhttps://dl-cdn.alpinelinux.org/alpine/v%s/community\n' \
+    "$1" "$1" > /etc/apk/repositories
 
 apk update >/dev/null
-apk add --no-cache --no-progress \
+apk add --no-progress \
     bash \
     ca-certificates \
     curl \
@@ -124,6 +133,7 @@ apk add --no-cache --no-progress \
     ripgrep \
     tar \
     gzip
+apk upgrade --no-progress
 
 update-ca-certificates 2>/dev/null || true
 
@@ -134,6 +144,9 @@ rm -rf /var/cache/apk/* /tmp/*
 echo "Guest packages OK: bash=$(bash --version | head -n1), git=$(git --version), python=$(python3 --version)"
 GUEST_EOF
     cp "$OUTPUT_ROOTFS/data/etc/alpine-packages.txt" "$OUTPUT_DIR/alpine-packages.txt"
+    python3 "$ROOT_DIR/scripts/alpine-inventory.py" "$OUTPUT_ROOTFS/data" "$ALPINE_VERSION" \
+        "$CACHE_DIR/alpine-minirootfs-${ALPINE_VERSION}.${ALPINE_MINOR}-${ALPINE_ARCH}.tar.gz.sha256" \
+        > "$OUTPUT_DIR/alpine-packages.json"
     ok "Alpine packages installed inside fakefs ($(wc -l < "$OUTPUT_DIR/alpine-packages.txt" | tr -d ' ') packages recorded)"
 }
 

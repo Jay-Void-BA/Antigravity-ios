@@ -458,7 +458,6 @@ final class AntigravityACPClient: ObservableObject {
 
         if isStdErr {
             lastStderr = trimmed
-            logger.debug("[agy stderr] \(trimmed)")
             eventSubject.send(.stderrLine(trimmed))
             // Detect OAuth URL printed on stderr if BROWSER shim didn't trigger
             if let url = extractAuthURL(from: trimmed) {
@@ -471,7 +470,6 @@ final class AntigravityACPClient: ObservableObject {
               let data = trimmed.data(using: .utf8),
               let json = try? decoder.decode(JSONValue.self, from: data),
               let root = json.objectValue else {
-            logger.debug("[agy stdout non-json] \(trimmed.prefix(160))")
             return
         }
 
@@ -563,11 +561,9 @@ final class AntigravityACPClient: ObservableObject {
             }
         case "tool_call":
             let tc = parseToolCall(update, isUpdate: false)
-            logger.debug("tool_call id=\(tc.toolCallId) title=\(tc.title) status=\(tc.status ?? "")")
             eventSubject.send(.toolCall(sessionId: sid, payload: tc))
         case "tool_call_update":
             let tc = parseToolCall(update, isUpdate: true)
-            logger.debug("tool_call_update id=\(tc.toolCallId) status=\(tc.status ?? "")")
             eventSubject.send(.toolCallUpdate(sessionId: sid, payload: tc))
         case "available_commands_update":
             let cmds: [ACPSlashCommand] = (update["availableCommands"]?.arrayValue ?? []).compactMap { val in
@@ -732,10 +728,13 @@ final class AntigravityACPClient: ObservableObject {
     }
 
     private func extractAuthURL(from text: String) -> URL? {
-        guard text.contains("accounts.google.com") || text.contains("antigravity.google") else { return nil }
         let tokens = text.components(separatedBy: .whitespacesAndNewlines)
-        for tok in tokens where tok.hasPrefix("https://") {
-            if let u = URL(string: tok) { return u }
+        for token in tokens where token.hasPrefix("https://") {
+            if let url = URL(string: token), let host = url.host?.lowercased(),
+               ["accounts.google.com", "antigravity.google", "www.antigravity.google"].contains(host),
+               url.user == nil, url.password == nil {
+                return url
+            }
         }
         return nil
     }

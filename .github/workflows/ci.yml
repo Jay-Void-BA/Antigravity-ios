@@ -15,6 +15,8 @@ jobs:
     name: Build iSH-ARM64, Alpine + agy rootfs, and iOS app
     runs-on: macos-latest
     timeout-minutes: 180
+    env:
+      BUNDLE_AGY: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,11 +47,17 @@ jobs:
       - name: Test ACP approval routing and tool results
         run: bash scripts/test-acp-client.sh
 
+      - name: Set up pinned Rust and Zig toolchains
+        run: bash scripts/setup-native-ci.sh
+
       - name: Build iSH-ARM64 static libraries for iOS
         run: ./deps/build_ish.sh release
 
-      - name: Build Alpine 3.21 aarch64 + Antigravity CLI rootfs
+      - name: Build Alpine aarch64 root filesystem
         run: ./deps/prepare_alpine_rootfs.sh
+
+      - name: Test native ZIP extraction and terminal rendering
+        run: bash scripts/test-native.sh deps/resources/alpine-rootfs.zip
 
       - name: Smoke-test Alpine + Antigravity CLI inside iSH-ARM64
         run: ./scripts/test-guest-agy.sh
@@ -82,6 +90,8 @@ jobs:
           test -f "$app/LICENSE"
           test -f "$app/LICENSE.IOS"
           test -f "$app/THIRD_PARTY_LICENSES.md"
+          test -f "$app/alpine-packages.json"
+          test -f "$app/LICENSES/Zig-MIT.txt"
           for lang in en zh-Hans zh-Hant ja ko; do
             test -f "$app/${lang}.lproj/Localizable.strings" || { echo "Missing ${lang}.lproj/Localizable.strings"; exit 1; }
             test -f "$app/${lang}.lproj/InfoPlist.strings" || { echo "Missing ${lang}.lproj/InfoPlist.strings"; exit 1; }

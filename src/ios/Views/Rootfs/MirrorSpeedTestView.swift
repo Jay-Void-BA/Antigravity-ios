@@ -21,7 +21,7 @@ struct MirrorOption: Identifiable, Hashable {
     let id: String
     let name: String
     let baseURL: String
-    let testURL: String
+    var testURL: String? = nil
     let category: MirrorCategory
     let region: String
 }
@@ -36,11 +36,11 @@ struct MirrorSpeedTestView: View {
 
     private static let mirrors: [MirrorOption] = [
         // Alpine APK
-        .init(id: "apk.official", name: "Official CDN", baseURL: "https://dl-cdn.alpinelinux.org/alpine/", testURL: "https://dl-cdn.alpinelinux.org/alpine/v3.21/main/aarch64/APKINDEX.tar.gz", category: .alpine, region: "Global"),
-        .init(id: "apk.tuna", name: "Tsinghua TUNA", baseURL: "https://mirrors.tuna.tsinghua.edu.cn/alpine/", testURL: "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/main/aarch64/APKINDEX.tar.gz", category: .alpine, region: "China"),
-        .init(id: "apk.aliyun", name: "Alibaba Cloud", baseURL: "https://mirrors.aliyun.com/alpine/", testURL: "https://mirrors.aliyun.com/alpine/v3.21/main/aarch64/APKINDEX.tar.gz", category: .alpine, region: "China"),
-        .init(id: "apk.ustc", name: "USTC", baseURL: "https://mirrors.ustc.edu.cn/alpine/", testURL: "https://mirrors.ustc.edu.cn/alpine/v3.21/main/aarch64/APKINDEX.tar.gz", category: .alpine, region: "China"),
-        .init(id: "apk.jaist", name: "JAIST Japan", baseURL: "https://ftp.jaist.ac.jp/pub/Linux/alpine/", testURL: "https://ftp.jaist.ac.jp/pub/Linux/alpine/v3.21/main/aarch64/APKINDEX.tar.gz", category: .alpine, region: "Asia"),
+        .init(id: "apk.official", name: "Official CDN", baseURL: "https://dl-cdn.alpinelinux.org/alpine/", category: .alpine, region: "Global"),
+        .init(id: "apk.tuna", name: "Tsinghua TUNA", baseURL: "https://mirrors.tuna.tsinghua.edu.cn/alpine/", category: .alpine, region: "China"),
+        .init(id: "apk.aliyun", name: "Alibaba Cloud", baseURL: "https://mirrors.aliyun.com/alpine/", category: .alpine, region: "China"),
+        .init(id: "apk.ustc", name: "USTC", baseURL: "https://mirrors.ustc.edu.cn/alpine/", category: .alpine, region: "China"),
+        .init(id: "apk.jaist", name: "JAIST Japan", baseURL: "https://ftp.jaist.ac.jp/pub/Linux/alpine/", category: .alpine, region: "Asia"),
         // Python pip
         .init(id: "pip.official", name: "Official PyPI", baseURL: "https://pypi.org/simple/", testURL: "https://pypi.org/simple/", category: .pip, region: "Global"),
         .init(id: "pip.tuna", name: "Tsinghua TUNA", baseURL: "https://pypi.tuna.tsinghua.edu.cn/simple/", testURL: "https://pypi.tuna.tsinghua.edu.cn/simple/", category: .pip, region: "China"),
@@ -142,11 +142,11 @@ struct MirrorSpeedTestView: View {
         switch mirror.category {
         case .alpine:
             linuxPath = "/etc/apk/repositories"
-            content = "\(mirror.baseURL)v3.21/main\n\(mirror.baseURL)v3.21/community\n"
+            let branch = RootfsManager.shared.alpineBranch
+            content = "\(mirror.baseURL)v\(branch)/main\n\(mirror.baseURL)v\(branch)/community\n"
         case .pip:
             linuxPath = "/etc/pip/pip.conf"
-            let host = URL(string: mirror.baseURL)?.host ?? ""
-            content = "[global]\nindex-url = \(mirror.baseURL)\ntrusted-host = \(host)\nbreak-system-packages = true\n"
+            content = "[global]\nindex-url = \(mirror.baseURL)\nbreak-system-packages = true\n"
         case .npm:
             linuxPath = "/root/.npmrc"
             content = "registry=\(mirror.baseURL)\n"
@@ -165,10 +165,12 @@ struct MirrorSpeedTestView: View {
         isTesting = true
         defer { isTesting = false }
         let targets = currentMirrors
+        let alpineIndex = "v\(RootfsManager.shared.alpineBranch)/main/aarch64/APKINDEX.tar.gz"
         await withTaskGroup(of: (String, Int?).self) { group in
             for m in targets {
                 group.addTask {
-                    guard let url = URL(string: m.testURL) else { return (m.id, nil) }
+                    guard let address = m.category == .alpine ? m.baseURL + alpineIndex : m.testURL,
+                          let url = URL(string: address) else { return (m.id, nil) }
                     var req = URLRequest(url: url)
                     req.httpMethod = "HEAD"
                     req.timeoutInterval = 5

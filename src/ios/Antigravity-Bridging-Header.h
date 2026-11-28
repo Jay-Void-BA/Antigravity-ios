@@ -13,5 +13,6 @@
 #import "ISHKernel.h"
 #import "ISHShellExecutor.h"
 #import "ISHInteractiveProcess.h"
+#import "../native/AntigravityNative.h"
 
 #endif /* Antigravity_Bridging_Header_h */

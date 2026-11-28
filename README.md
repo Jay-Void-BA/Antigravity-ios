@@ -2,7 +2,7 @@
 
 [中文文档](README.zh.md)
 
-**Antigravity for iOS** is an open-source, fully on-device iOS & iPadOS client for **Google Antigravity CLI (`agy`)**. It runs an embedded **Alpine Linux 3.21 (`aarch64`)** user-space environment directly inside the iOS app using [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), paired with a native **SwiftUI** interface modeled after [OpenMinis](https://github.com/OpenMinis/OpenMinis).
+**Antigravity for iOS** is an open-source, fully on-device iOS & iPadOS client for **Google Antigravity CLI (`agy`)**. It runs an embedded **Alpine Linux 3.24 (`aarch64`)** user-space environment directly inside the iOS app using [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), paired with a native **SwiftUI** interface modeled after [OpenMinis](https://github.com/OpenMinis/OpenMinis).
 
 No remote Mac, SSH server, or jailbreak is required — the Antigravity agent binary (`linux_arm64_musl`), shell tools, workspace files, and Alpine Linux environment all run locally on your iPhone or iPad.
 
@@ -26,7 +26,7 @@ No remote Mac, SSH server, or jailbreak is required — the Antigravity agent bi
 │  • ISHInteractiveProcess — Bidirectional stdio pipe runner           │
 │  • RootfsManager         — 64 KB streaming ZIP extractor + meta.db   │
 ├──────────────────────────────────────────────────────────────────────┤
-│  OpenMinis/ish-arm64 (Alpine Linux 3.21 aarch64 fakefs)              │
+│  OpenMinis/ish-arm64 (Alpine Linux 3.24 aarch64 fakefs)              │
 │  • Official Antigravity CLI (`agy` linux_arm64_musl, static ELF)     │
 │  • bash, git, curl, python3, pip, jq, ripgrep, openssh-client        │
 └──────────────────────────────────────────────────────────────────────┘
@@ -73,16 +73,19 @@ Prebuilt unsigned `.ipa` binaries are published automatically on the **[Releases
 ## Building via CI/CD or macOS (Apple Silicon)
 
 GitHub Actions workflows are included out of the box:
-- **`.github/workflows/ci.yml`**: Builds `deps/ish` static libraries, constructs the open-source Alpine 3.21 rootfs, runs native guest smoke tests (`agy --version` and `agy acp` `initialize` handshake inside `ish-arm64` on a temporary CI-only copy), generates the Xcode project with XcodeGen, and verifies an unsigned iOS archive.
-- **`.github/workflows/release.yml`**: Manual release workflow that packages `Antigravity-<version>-<build>-unsigned.ipa`, computes `.sha256`, writes `releases/<version>-build<build>.json`, tags `v<version>-build<build>`, and publishes a GitHub Release.
+- **`.github/workflows/ci.yml`** builds the app with iSH, Rust and Zig, tests native ZIP extraction and terminal output, runs the official `agy` smoke tests in a temporary iSH guest, and verifies an unsigned iOS archive.
+- **`.github/workflows/release.yml`** publishes the unsigned IPA, SHA-256, build manifest, matching app and iSH source snapshot, and Alpine package inventory. A tag of the form `v<version>-build<build>-rc` runs the prerelease workflow.
 
-To build locally on an Apple Silicon Mac:
+To build locally on an Apple Silicon Mac, install Zig 0.14.1 and Rust through rustup. Use the Git checkout or the source archive attached to a release.
 ```bash
 git clone --recursive https://github.com/Jay-Void-BA/Antigravity-ios.git
 cd Antigravity-ios
 brew install meson ninja lld libarchive xcodegen
+rustup toolchain install 1.91.1 --profile minimal --target aarch64-apple-ios
+export RUSTUP_TOOLCHAIN=1.91.1
 ./deps/build_ish.sh release
 ./deps/prepare_alpine_rootfs.sh
+bash scripts/test-native.sh deps/resources/alpine-rootfs.zip
 ./scripts/test-guest-agy.sh
 xcodegen generate
 open Antigravity.xcodeproj

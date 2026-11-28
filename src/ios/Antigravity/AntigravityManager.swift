@@ -8,12 +8,6 @@ import Foundation
 import CryptoKit
 import SwiftUI
 
-struct AgyReleaseManifest: Codable {
-    let version: String
-    let url: String
-    let sha512: String
-}
-
 enum AuthMode: String, CaseIterable, Identifiable {
     case googleOAuth = "oauth"
     case geminiAPIKey = "gemini"
@@ -227,8 +221,15 @@ final class AntigravityManager: ObservableObject {
     // MARK: - Antigravity CLI Manifest Check & On-Device Update
 
     func checkLatestAgyVersion() async throws -> AgyReleaseManifest {
-        let (data, _) = try await URLSession.shared.data(from: Self.manifestURL)
+        let (data, response) = try await URLSession.shared.data(from: Self.manifestURL)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              http.url?.scheme == "https" else {
+            throw URLError(.badServerResponse)
+        }
         let manifest = try JSONDecoder().decode(AgyReleaseManifest.self, from: data)
+        guard manifest.validatedDownloadURL != nil else {
+            throw URLError(.cannotParseResponse)
+        }
         latestAgyManifest = manifest
         return manifest
     }
@@ -290,7 +291,7 @@ final class AntigravityManager: ObservableObject {
         }
 
         let manifest = try await checkLatestAgyVersion()
-        guard let downloadURL = URL(string: manifest.url) else {
+        guard let downloadURL = manifest.validatedDownloadURL else {
             throw NSError(domain: "AntigravityManager", code: 1, userInfo: [NSLocalizedDescriptionKey: AppLocalized("Invalid manifest URL")])
         }
 
@@ -336,31 +337,33 @@ final class AntigravityManager: ObservableObject {
 
         updateProgress = 0.92
         updateProgressText = AppLocalized("Installing into Alpine Linux...")
-        let guestTarHostURL = RootfsManager.shared.hostURL(forLinuxPath: "/tmp/agy-update.tar.gz")
+        let guestTarPath = "/tmp/agy-update-\(UUID().uuidString).tar.gz"
+        let rootfs = RootfsManager.shared
+        let guestTarHostURL = rootfs.hostURL(forLinuxPath: guestTarPath)
         let fm = FileManager.default
-        if fm.fileExists(atPath: guestTarHostURL.path) { try? fm.removeItem(at: guestTarHostURL) }
+        defer { rootfs.removeFakefsPath(guestTarPath) }
         try fm.copyItem(at: tempFile, to: guestTarHostURL)
-        RootfsManager.shared.ensureParentDirsInMetaDB(for: "/tmp/agy-update.tar.gz")
-        RootfsManager.shared.ensureFakefsMetadata(for: "/tmp/agy-update.tar.gz", isDirectory: false, mode: 0o100644)
+        rootfs.ensureParentDirsInMetaDB(for: guestTarPath)
+        rootfs.ensureFakefsMetadata(for: guestTarPath, isDirectory: false, mode: 0o100600)
 
         let installScript = """
         set -e
-        mkdir -p /tmp/agy-extract /usr/local/bin /root/.local/bin
-        tar -xzf /tmp/agy-update.tar.gz -C /tmp/agy-extract
-        if [ -f /tmp/agy-extract/antigravity ]; then
-            mv -f /tmp/agy-extract/antigravity /usr/local/bin/agy
-        elif [ -f /tmp/agy-extract/agy ]; then
-            mv -f /tmp/agy-extract/agy /usr/local/bin/agy
-        else
+        extract="$(mktemp -d /tmp/agy-extract.XXXXXX)"
+        trap 'rm -rf "$extract"' EXIT
+        mkdir -p /usr/local/bin /root/.local/bin
+        tar -xzf '\(guestTarPath)' -C "$extract"
+        candidate="$extract/antigravity"
+        if [ ! -f "$candidate" ]; then candidate="$extract/agy"; fi
+        if [ ! -f "$candidate" ] || [ -L "$candidate" ]; then
             echo "Binary not found in archive" >&2
             exit 1
         fi
-        chmod 0755 /usr/local/bin/agy
+        chmod 0755 "$candidate"
+        "$candidate" --version
+        mv -f "$candidate" /usr/local/bin/agy
         ln -sf /usr/local/bin/agy /usr/local/bin/antigravity
         ln -sf /usr/local/bin/agy /root/.local/bin/agy
         printf '%s\\n' '\(manifest.version)' > /etc/antigravity-version
-        rm -rf /tmp/agy-extract /tmp/agy-update.tar.gz
-        /usr/local/bin/agy --version
         """
 
         let result = await runShellCommand(installScript, timeout: 180)

@@ -8,6 +8,41 @@
 
 import Foundation
 
+struct TerminalScrollback: RandomAccessCollection {
+    private var lines: [[TerminalCell]] = []
+    private var head = 0
+    let capacity: Int
+
+    init(capacity: Int) {
+        self.capacity = capacity
+        lines.reserveCapacity(capacity)
+    }
+
+    var startIndex: Int { 0 }
+    var endIndex: Int { lines.count }
+
+    subscript(index: Int) -> [TerminalCell] {
+        precondition(indices.contains(index))
+        return lines[(head + index) % lines.count]
+    }
+
+    mutating func append(_ line: [TerminalCell]) -> Bool {
+        guard capacity > 0 else { return false }
+        if lines.count < capacity {
+            lines.append(line)
+            return false
+        }
+        lines[head] = line
+        head = (head + 1) % capacity
+        return true
+    }
+
+    mutating func removeAll() {
+        lines.removeAll(keepingCapacity: true)
+        head = 0
+    }
+}
+
 /// Terminal screen buffer managing a character grid with scrollback history
 final class TerminalBuffer {
     /// Number of columns
@@ -19,7 +54,7 @@ final class TerminalBuffer {
     var grid: [[TerminalCell]]
 
     /// Scrollback history (oldest first)
-    var scrollback: [[TerminalCell]] = []
+    private(set) var scrollback: TerminalScrollback
     /// Maximum scrollback lines
     let maxScrollback: Int
 
@@ -61,6 +96,7 @@ final class TerminalBuffer {
         self.cols = cols
         self.rows = rows
         self.maxScrollback = maxScrollback
+        self.scrollback = TerminalScrollback(capacity: maxScrollback)
         self.scrollBottom = rows - 1
         self.grid = Self.makeGrid(cols: cols, rows: rows)
     }
@@ -130,14 +166,7 @@ final class TerminalBuffer {
     func writeChar(_ char: Character, style: CursorStyle, autoWrap: Bool) {
         let charWidth = Self.characterWidth(char)
 
-        // Handle wrap-pending state
-        if wrapPending {
-            if autoWrap {
-                carriageReturn()
-                lineFeed()
-            }
-            wrapPending = false
-        }
+        resolvePendingWrap(autoWrap: autoWrap)
 
         // For wide characters, check if there's room
         if charWidth == 2 && cursorCol >= cols - 1 {
@@ -174,6 +203,38 @@ final class TerminalBuffer {
         }
     }
 
+    func writeASCII(_ bytes: UnsafeBufferPointer<UInt8>, style: CursorStyle, autoWrap: Bool) {
+        var offset = 0
+        while offset < bytes.count {
+            resolvePendingWrap(autoWrap: autoWrap)
+            let count = min(bytes.count - offset, cols - cursorCol)
+            let consumed = autoWrap ? count : bytes.count - offset
+            let column = cursorCol
+            grid[cursorRow].withUnsafeMutableBufferPointer { row in
+                for index in 0..<count {
+                    // With wrapping off, later characters replace the final cell.
+                    let source = offset + (index == count - 1 ? consumed - 1 : index)
+                    row[column + index] = .ascii(bytes[source], style: style)
+                }
+            }
+            offset += consumed
+            cursorCol += count
+            if cursorCol >= cols {
+                cursorCol = cols - 1
+                wrapPending = true
+            }
+        }
+    }
+
+    private func resolvePendingWrap(autoWrap: Bool) {
+        guard wrapPending else { return }
+        if autoWrap {
+            carriageReturn()
+            lineFeed()
+        }
+        wrapPending = false
+    }
+
     // MARK: - Line Operations
 
     func carriageReturn() {
@@ -205,22 +266,23 @@ final class TerminalBuffer {
 
     /// Scroll the scroll region up by n lines (content moves up, new blank lines at bottom)
     func scrollUp(_ n: Int) {
-        for _ in 0..<n {
-            if scrollbackEnabled {
-                scrollback.append(grid[scrollTop])
-                if scrollback.count > maxScrollback {
-                    scrollback.removeFirst()
-                    scrollbackHeadIndex += 1
-                }
+        let visibleRows = scrollBottom - scrollTop + 1
+        let effective = min(n, visibleRows + (scrollbackEnabled ? maxScrollback : 0))
+        for _ in 0..<effective {
+            if scrollbackEnabled, scrollback.append(grid[scrollTop]) {
+                scrollbackHeadIndex += 1
             }
             grid.remove(at: scrollTop)
             grid.insert(blankLine(), at: scrollBottom)
+        }
+        if scrollbackEnabled, maxScrollback > 0 {
+            scrollbackHeadIndex += n - effective
         }
     }
 
     /// Scroll the scroll region down by n lines (content moves down, new blank lines at top)
     func scrollDown(_ n: Int) {
-        for _ in 0..<n {
+        for _ in 0..<min(n, scrollBottom - scrollTop + 1) {
             grid.remove(at: scrollBottom)
             grid.insert(blankLine(), at: scrollTop)
         }

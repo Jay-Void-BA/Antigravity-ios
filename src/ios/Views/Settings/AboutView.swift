@@ -98,7 +98,7 @@ struct AboutView: View {
                 }
                 Link(destination: URL(string: "https://alpinelinux.org")!) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Alpine Linux 3.21 (aarch64)").font(.subheadline.weight(.medium))
+                        Text("Alpine Linux \(RootfsManager.shared.alpineRelease) (aarch64)").font(.subheadline.weight(.medium))
                         Text("Lightweight musl Linux guest rootfs (MIT / GPL / BSD)").font(.caption).foregroundStyle(.secondary)
                     }
                 }

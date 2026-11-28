@@ -7,7 +7,6 @@ import Foundation
 
 @MainActor
 final class AntigravityStreamClient {
-    private let logger = AppLogger(category: "StreamJSON")
     private var activeProcess: ISHInteractiveProcess?
 
     func runTurn(
@@ -51,14 +50,13 @@ final class AntigravityStreamClient {
             arguments: args,
             workingDirectory: cwd,
             environment: env,
-            lineCallback: { [weak self] line, isStdErr in
+            lineCallback: { line, isStdErr in
                 MainActor.assumeIsolated {
                     guard !didFinish else { return }
                     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     if isStdErr {
                         stderrLines.append(trimmed)
-                        self?.logger.debug("[stream stderr] \(trimmed)")
                         return
                     }
                     guard trimmed.hasPrefix("{"),

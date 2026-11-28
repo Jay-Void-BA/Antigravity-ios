@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import Compression
 import SQLite3
 
 final class RootfsManager {
@@ -14,6 +13,7 @@ final class RootfsManager {
 
     private(set) var didResetWhileBooted = false
     private let currentArch = "aarch64"
+    private let lifecycleLock = NSLock()
 
     private init() {}
 
@@ -30,6 +30,26 @@ final class RootfsManager {
         dataPath.appendingPathComponent("root/workspace")
     }
 
+    var alpineRelease: String {
+        let fallback = "3.24.4"
+        guard let file = try? FileHandle(forReadingFrom: dataPath.appendingPathComponent("etc/alpine-release")) else {
+            return fallback
+        }
+        defer { try? file.close() }
+        guard let data = try? file.read(upToCount: 64),
+              let text = String(data: data, encoding: .utf8) else { return fallback }
+        let version = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let components = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard components.count >= 2, components.allSatisfy({
+            !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) }
+        }) else { return fallback }
+        return version
+    }
+
+    var alpineBranch: String {
+        alpineRelease.split(separator: ".").prefix(2).joined(separator: ".")
+    }
+
     private var archTagPath: URL {
         rootfsPath.appendingPathComponent(".arch")
     }
@@ -41,11 +61,9 @@ final class RootfsManager {
     }
 
     func installIfNeeded(progress: ((Double, String) -> Void)? = nil) throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         let fm = FileManager.default
-        if fm.fileExists(atPath: rootfsPath.path) && !isInstalled {
-            logger.warning("Rootfs arch tag missing or mismatched — reinstalling \(currentArch)")
-            try discardOldRootfs()
-        }
         guard !isInstalled else {
             progress?(1.0, "Alpine Linux ready")
             return
@@ -58,10 +76,18 @@ final class RootfsManager {
         }
 
         logger.info("Extracting Alpine Linux aarch64 rootfs from \(zipURL.lastPathComponent)")
-        try fm.createDirectory(at: rootfsPath, withIntermediateDirectories: true)
-        try StreamingZIPExtractor.extract(zipURL: zipURL, to: rootfsPath, stripPrefix: "alpine-rootfs/", progress: progress)
-
-        try currentArch.write(to: archTagPath, atomically: true, encoding: .utf8)
+        let staging = rootfsPath.deletingLastPathComponent()
+            .appendingPathComponent(".alpine-install-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+        try StreamingZIPExtractor.extract(zipURL: zipURL, to: staging, stripPrefix: "alpine-rootfs/", progress: progress)
+        guard fm.fileExists(atPath: staging.appendingPathComponent("data").path),
+              fm.fileExists(atPath: staging.appendingPathComponent("meta.db").path) else {
+            throw StreamingZIPExtractor.ArchiveError.invalid
+        }
+        try currentArch.write(to: staging.appendingPathComponent(archTagPath.lastPathComponent),
+                              atomically: true, encoding: .utf8)
+        try replaceDirectory(at: rootfsPath, with: staging)
 
         let subdirs = [
             "root/workspace",
@@ -85,6 +111,8 @@ final class RootfsManager {
 
     @discardableResult
     func reset(keepUserData: Bool = false) throws -> URL? {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         let fm = FileManager.default
         var backupURL: URL?
 
@@ -110,6 +138,8 @@ final class RootfsManager {
     }
 
     func restoreUserData(from backupURL: URL) throws {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
         guard isInstalled else {
             throw NSError(domain: "RootfsManager", code: 3, userInfo: [
                 NSLocalizedDescriptionKey: "Rootfs not installed"
@@ -117,11 +147,29 @@ final class RootfsManager {
         }
         let fm = FileManager.default
         let userDataPath = dataPath.appendingPathComponent("root")
-        if fm.fileExists(atPath: userDataPath.path) {
-            try fm.removeItem(at: userDataPath)
-        }
-        try fm.copyItem(at: backupURL, to: userDataPath)
+        let staging = dataPath.appendingPathComponent(".root-restore-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
+        try fm.copyItem(at: backupURL, to: staging)
+        try replaceDirectory(at: userDataPath, with: staging)
         registerSubtreeInMetaDB(hostRoot: userDataPath)
+    }
+
+    private func replaceDirectory(at destination: URL, with staged: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: destination.path) else {
+            try fm.moveItem(at: staged, to: destination)
+            return
+        }
+        let previous = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent)-previous-\(UUID().uuidString)")
+        try fm.moveItem(at: destination, to: previous)
+        do {
+            try fm.moveItem(at: staged, to: destination)
+        } catch {
+            try fm.moveItem(at: previous, to: destination)
+            throw error
+        }
+        try? fm.removeItem(at: previous)
     }
 
     func applyDefaultMountOverlay() {
@@ -323,208 +371,6 @@ final class RootfsManager {
                 let mode: UInt32? = executablePaths.contains(childLinux) ? 0o100755 : nil
                 ensureFakefsMetadata(for: childLinux, isDirectory: childIsDir.boolValue, mode: mode)
                 if childIsDir.boolValue { stack.append(child) }
-            }
-        }
-    }
-}
-
-// MARK: - Low-Memory Streaming ZIP Extractor (Compression framework)
-
-enum StreamingZIPExtractor {
-    private struct Entry {
-        let path: String
-        let isDirectory: Bool
-        let compressedSize: UInt64
-        let uncompressedSize: UInt64
-        let compressionMethod: UInt16
-        let localHeaderOffset: UInt64
-    }
-
-    private static func readUInt16(_ data: Data, at offset: Int) -> UInt16 {
-        UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
-    }
-
-    private static func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
-        UInt32(data[offset])
-            | (UInt32(data[offset + 1]) << 8)
-            | (UInt32(data[offset + 2]) << 16)
-            | (UInt32(data[offset + 3]) << 24)
-    }
-
-    static func extract(zipURL: URL, to destRoot: URL, stripPrefix: String, progress: ((Double, String) -> Void)? = nil) throws {
-        let handle = try FileHandle(forReadingFrom: zipURL)
-        defer { try? handle.close() }
-
-        handle.seekToEndOfFile()
-        let fileSize = handle.offsetInFile
-        let searchSize = min(fileSize, UInt64(65557))
-        handle.seek(toFileOffset: fileSize - searchSize)
-        let tail = handle.readDataToEndOfFile()
-
-        guard let eocdIdx = findEOCD(in: tail) else {
-            throw NSError(domain: "StreamingZIPExtractor", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid ZIP archive"])
-        }
-        let eocdPos = (fileSize - searchSize) + UInt64(eocdIdx)
-        handle.seek(toFileOffset: eocdPos)
-        let eocd = handle.readData(ofLength: 22)
-        guard eocd.count == 22 else {
-            throw NSError(domain: "StreamingZIPExtractor", code: 2, userInfo: [NSLocalizedDescriptionKey: "Truncated ZIP EOCD"])
-        }
-
-        let entryCount = Int(readUInt16(eocd, at: 10))
-        let centralDirOffset = UInt64(readUInt32(eocd, at: 16))
-        handle.seek(toFileOffset: centralDirOffset)
-
-        var entries: [Entry] = []
-        entries.reserveCapacity(entryCount)
-        for _ in 0..<entryCount {
-            let hdr = handle.readData(ofLength: 46)
-            guard hdr.count == 46, readUInt32(hdr, at: 0) == 0x02014B50 else { break }
-            let method = readUInt16(hdr, at: 10)
-            let compSize = UInt64(readUInt32(hdr, at: 20))
-            let uncompSize = UInt64(readUInt32(hdr, at: 24))
-            let nameLen = Int(readUInt16(hdr, at: 28))
-            let extraLen = Int(readUInt16(hdr, at: 30))
-            let commentLen = Int(readUInt16(hdr, at: 32))
-            let localOffset = UInt64(readUInt32(hdr, at: 42))
-
-            let nameData = handle.readData(ofLength: nameLen)
-            let name = String(data: nameData, encoding: .utf8) ?? ""
-            handle.seek(toFileOffset: handle.offsetInFile + UInt64(extraLen + commentLen))
-            entries.append(Entry(
-                path: name,
-                isDirectory: name.hasSuffix("/"),
-                compressedSize: compSize,
-                uncompressedSize: uncompSize,
-                compressionMethod: method,
-                localHeaderOffset: localOffset
-            ))
-        }
-
-        let fm = FileManager.default
-        let totalBytes = max(UInt64(1), entries.reduce(0) { $0 + $1.uncompressedSize })
-        var writtenBytes: UInt64 = 0
-        var lastReported: Double = -1
-
-        for entry in entries {
-            var rel = entry.path
-            if rel.hasPrefix(stripPrefix) { rel = String(rel.dropFirst(stripPrefix.count)) }
-            guard !rel.isEmpty, !rel.contains("..") else { continue }
-
-            let dstURL = destRoot.appendingPathComponent(rel)
-            let parent = dstURL.deletingLastPathComponent()
-            if !fm.fileExists(atPath: parent.path) {
-                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-            }
-
-            if entry.isDirectory {
-                if !fm.fileExists(atPath: dstURL.path) {
-                    try fm.createDirectory(at: dstURL, withIntermediateDirectories: true)
-                }
-            } else {
-                try extractEntry(entry, from: handle, to: dstURL)
-                writtenBytes += entry.uncompressedSize
-                let frac = min(0.99, Double(writtenBytes) / Double(totalBytes))
-                if frac - lastReported >= 0.02 {
-                    lastReported = frac
-                    progress?(frac, "Extracting Alpine Linux & Antigravity (\(Int(frac * 100))%)...")
-                }
-            }
-        }
-    }
-
-    private static func findEOCD(in data: Data) -> Int? {
-        guard data.count >= 22 else { return nil }
-        for i in stride(from: data.count - 22, through: 0, by: -1) {
-            if data[i] == 0x50 && data[i + 1] == 0x4B && data[i + 2] == 0x05 && data[i + 3] == 0x06 {
-                return i
-            }
-        }
-        return nil
-    }
-
-    private static func extractEntry(_ entry: Entry, from handle: FileHandle, to destURL: URL) throws {
-        handle.seek(toFileOffset: entry.localHeaderOffset)
-        let localHdr = handle.readData(ofLength: 30)
-        guard localHdr.count == 30 else { return }
-        let nameLen = UInt64(readUInt16(localHdr, at: 26))
-        let extraLen = UInt64(readUInt16(localHdr, at: 28))
-        handle.seek(toFileOffset: handle.offsetInFile + nameLen + extraLen)
-
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destURL.path) { try? fm.removeItem(at: destURL) }
-        fm.createFile(atPath: destURL.path, contents: nil)
-        let outHandle = try FileHandle(forWritingTo: destURL)
-        defer { try? outHandle.close() }
-
-        let chunkSize = 65536
-        if entry.compressionMethod == 0 {
-            var remaining = entry.compressedSize
-            while remaining > 0 {
-                let toRead = Int(min(UInt64(chunkSize), remaining))
-                let chunk = handle.readData(ofLength: toRead)
-                if chunk.isEmpty { break }
-                outHandle.write(chunk)
-                remaining -= UInt64(chunk.count)
-            }
-            return
-        }
-
-        guard entry.compressionMethod == 8 else {
-            throw NSError(domain: "StreamingZIPExtractor", code: 3, userInfo: [
-                NSLocalizedDescriptionKey: "Unsupported ZIP compression method \(entry.compressionMethod)"
-            ])
-        }
-
-        let dummySrc = UnsafePointer<UInt8>(bitPattern: 1)!
-        let dummyDst = UnsafeMutablePointer<UInt8>(bitPattern: 1)!
-        var stream = compression_stream(dst_ptr: dummyDst, dst_size: 0, src_ptr: dummySrc, src_size: 0, state: nil)
-        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
-            throw NSError(domain: "StreamingZIPExtractor", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to init zlib stream"])
-        }
-        defer { compression_stream_destroy(&stream) }
-
-        let outBuf = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
-        defer { outBuf.deallocate() }
-
-        var remaining = entry.compressedSize
-        var done = false
-        while !done {
-            let chunk: Data
-            if remaining > 0 {
-                let toRead = Int(min(UInt64(chunkSize), remaining))
-                chunk = handle.readData(ofLength: toRead)
-                remaining -= UInt64(chunk.count)
-            } else {
-                chunk = Data()
-            }
-            let flags = Int32(remaining == 0 ? COMPRESSION_STREAM_FINALIZE.rawValue : 0)
-
-            try chunk.withUnsafeBytes { rawBuf in
-                let basePtr = rawBuf.bindMemory(to: UInt8.self).baseAddress ?? dummySrc
-                stream.src_ptr = basePtr
-                stream.src_size = chunk.count
-
-                while true {
-                    stream.dst_ptr = outBuf
-                    stream.dst_size = chunkSize
-                    let status = compression_stream_process(&stream, flags)
-                    let produced = chunkSize - stream.dst_size
-                    if produced > 0 {
-                        outHandle.write(Data(bytesNoCopy: outBuf, count: produced, deallocator: .none))
-                    }
-                    switch status {
-                    case COMPRESSION_STATUS_OK:
-                        if stream.src_size == 0 && stream.dst_size > 0 { return }
-                    case COMPRESSION_STATUS_END:
-                        done = true
-                        return
-                    default:
-                        throw NSError(domain: "StreamingZIPExtractor", code: 5, userInfo: [
-                            NSLocalizedDescriptionKey: "Deflate stream decode failed for \(entry.path)"
-                        ])
-                    }
-                }
             }
         }
     }
