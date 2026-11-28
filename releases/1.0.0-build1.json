@@ -1,11 +1,11 @@
 {
   "version": "1.0.0",
   "build": 1,
-  "commit": "6e16392673a6ea2a09809d81d6d12c2d23f79b9a",
+  "commit": "70db1a26d64e5be214d0a4baae4a1b08367a4778",
   "agy_version": "1.5.18",
-  "ipa_sha256": "22de2587320786b8c4f5e1e1121beb24790c91ec3cea033d18aac1d75eb69d02",
-  "ipa_size": "129M",
+  "ipa_sha256": "76feb4236cc4368ac2b5834e74e36885a6d3a341928a110c588b47eb7b62e667",
+  "ipa_size": "128M",
   "distribution": "unsigned",
   "xcode": "Xcode 26.6",
-  "built_at": "2026-11-28T05:08:40Z"
+  "built_at": "2026-11-28T05:14:59Z"
 }
