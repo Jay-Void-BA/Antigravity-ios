@@ -1,0 +1,7 @@
+# Interactive ash configuration for Antigravity iOS
+export PS1='\u@antigravity:\w\$ '
+export HISTFILE=/root/.ash_history
+export HISTSIZE=1000
+alias ll='ls -la'
+alias la='ls -A'
+alias l='ls -CF'

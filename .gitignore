@@ -1,0 +1,25 @@
+# Xcode / Swift
+.DS_Store
+*.xcuserstate
+xcuserdata/
+DerivedData/
+build/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+Antigravity.xcodeproj/
+
+# Generated native iSH & rootfs artifacts (built by deps/*.sh)
+deps/libs/
+deps/include/
+deps/resources/
+deps/.cache/
+deps/aot/.build*
+deps/aot/aot_*.S
+deps/ish/build-*
+
+# Misc
+*.log
+*.swp
+.env

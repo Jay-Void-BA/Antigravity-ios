@@ -1,0 +1,560 @@
+//
+//  ChatViewModel.swift
+//  Antigravity for iOS — Drives an active chat conversation over local `agy acp` (or stream-json)
+//
+
+import Foundation
+import Combine
+import UIKit
+
+@MainActor
+final class ChatViewModel: ObservableObject {
+    let sessionId: String
+    private let logger = AppLogger(category: "ChatVM")
+
+    @Published var session: ChatSession
+    @Published var messages: [ChatMessage] = []
+    @Published var inputText: String = ""
+    @Published var pendingAttachments: [ChatAttachment] = []
+
+    @Published var isStreaming: Bool = false
+    @Published var isConnecting: Bool = false
+    @Published var statusMessage: String?
+    @Published var errorBanner: String?
+
+    @Published var availableModels: [ACPConfigChoice] = ChatViewModel.defaultModelChoices
+    @Published var availableThoughtLevels: [ACPConfigChoice] = ChatViewModel.defaultThoughtChoices
+    @Published var availableModes: [ACPModeInfo] = ChatViewModel.defaultModes
+    @Published var availableSlashCommands: [ACPSlashCommand] = ChatViewModel.defaultSlashCommands
+
+    @Published var selectedModel: String
+    @Published var selectedThoughtLevel: String
+    @Published var selectedMode: String
+    @Published var contextWindow = ACPContextWindow()
+    @Published var pendingPermissions: [ACPPendingPermission] = []
+
+    // Slash & @-mention popups
+    @Published var showSlashMenu = false
+    @Published var slashSuggestions: [ACPSlashCommand] = []
+    @Published var showMentionMenu = false
+    @Published var mentionFiles: [String] = []
+
+    private var acpSessionId: String?
+    private var cancellables = Set<AnyCancellable>()
+    private var streamClient: AntigravityStreamClient?
+    private var activeAssistantMessageId: String?
+
+    init(sessionId: String) {
+        self.sessionId = sessionId
+        let existing = ChatStore.shared.session(for: sessionId) ?? ChatStore.shared.createSession()
+        self.session = existing
+        self.acpSessionId = existing.acpSessionId
+        self.selectedModel = existing.modelId
+        self.selectedThoughtLevel = existing.thoughtLevel
+        self.selectedMode = existing.modeId
+        self.messages = ChatStore.shared.loadMessages(for: sessionId)
+
+        subscribeACPEvents()
+    }
+
+    private func subscribeACPEvents() {
+        AntigravityACPClient.shared.eventSubject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] event in
+                self?.handleACPEvent(event)
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Input Autocomplete (/ slash & @ files)
+
+    func onInputChanged(_ text: String) {
+        if text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") {
+            let query = String(text.dropFirst()).lowercased()
+            slashSuggestions = availableSlashCommands.filter {
+                query.isEmpty || $0.name.lowercased().contains(query) || ($0.description?.lowercased().contains(query) ?? false)
+            }
+            showSlashMenu = !slashSuggestions.isEmpty
+            showMentionMenu = false
+            return
+        }
+        showSlashMenu = false
+
+        if let atRange = text.range(of: "@", options: .backwards) {
+            let tail = String(text[atRange.upperBound...])
+            if !tail.contains(" ") && !tail.contains("\n") {
+                updateMentionFiles(query: tail)
+                return
+            }
+        }
+        showMentionMenu = false
+    }
+
+    func applySlashCommand(_ cmd: ACPSlashCommand) {
+        inputText = "/\(cmd.name) "
+        showSlashMenu = false
+    }
+
+    func applyMentionFile(_ relPath: String) {
+        if let atRange = inputText.range(of: "@", options: .backwards) {
+            inputText = String(inputText[..<atRange.lowerBound]) + "@\(relPath) "
+        }
+        showMentionMenu = false
+    }
+
+    private func updateMentionFiles(query: String) {
+        let wsHost = RootfsManager.shared.hostURL(forLinuxPath: session.workspacePath)
+        let q = query.lowercased()
+        var found: [String] = []
+        if let enumerator = FileManager.default.enumerator(at: wsHost, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            while let url = enumerator.nextObject() as? URL {
+                guard found.count < 25 else { break }
+                let rel = url.path.replacingOccurrences(of: wsHost.path + "/", with: "")
+                if q.isEmpty || rel.lowercased().contains(q) {
+                    found.append(rel)
+                }
+            }
+        }
+        mentionFiles = found
+        showMentionMenu = !found.isEmpty
+    }
+
+    // MARK: - Sending Messages
+
+    func sendMessage() {
+        let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+
+        errorBanner = nil
+        let attachments = pendingAttachments
+        inputText = ""
+        pendingAttachments = []
+        showSlashMenu = false
+        showMentionMenu = false
+
+        // Local shortcut commands
+        if trimmed == "/clear" || trimmed == "/new" {
+            messages.removeAll()
+            acpSessionId = nil
+            session.acpSessionId = nil
+            ChatStore.shared.saveMessages(messages, for: sessionId)
+            ChatStore.shared.updateSession(session)
+            return
+        }
+
+        let userMsg = ChatMessage(role: .user, text: trimmed, attachments: attachments)
+        messages.append(userMsg)
+        if session.title == "New Conversation", !trimmed.isEmpty {
+            session.title = String(trimmed.prefix(48))
+        }
+        session.lastMessagePreview = trimmed.isEmpty ? "Sent \(attachments.count) attachment(s)" : trimmed
+        ChatStore.shared.updateSession(session)
+        ChatStore.shared.saveMessages(messages, for: sessionId)
+
+        let assistantMsg = ChatMessage(
+            role: .assistant,
+            blocks: [],
+            modelLabel: displayNameForModel(selectedModel)
+        )
+        activeAssistantMessageId = assistantMsg.id
+        messages.append(assistantMsg)
+
+        isStreaming = true
+        ChatStore.shared.activeSessionIds.insert(sessionId)
+
+        Task {
+            if AppSettings.shared.engineTransport == .streamJSON {
+                await runStreamJSONTurn(prompt: trimmed)
+            } else {
+                await runACPTurn(prompt: trimmed, attachments: attachments)
+            }
+        }
+    }
+
+    func stopStreaming() {
+        if AppSettings.shared.engineTransport == .streamJSON {
+            streamClient?.cancel()
+        } else if let sid = acpSessionId {
+            AntigravityACPClient.shared.cancelSession(sessionId: sid)
+        }
+        for perm in pendingPermissions {
+            AntigravityACPClient.shared.cancelPermission(rpcId: perm.rpcId)
+        }
+        pendingPermissions.removeAll()
+        ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
+        finishTurn(error: nil)
+    }
+
+    // MARK: - ACP Execution
+
+    private func ensureACPSession() async throws -> String {
+        let client = AntigravityACPClient.shared
+        if !client.isConnected {
+            isConnecting = true
+            statusMessage = "Starting local Antigravity engine..."
+            defer { isConnecting = false; statusMessage = nil }
+            try await client.ensureConnected(cwd: session.workspacePath)
+        }
+
+        if let existing = acpSessionId {
+            return existing
+        }
+
+        isConnecting = true
+        statusMessage = "Creating Antigravity session..."
+        defer { isConnecting = false; statusMessage = nil }
+
+        let created = try await client.createSession(cwd: session.workspacePath)
+        acpSessionId = created.sessionId
+        session.acpSessionId = created.sessionId
+        applySessionMetadata(created)
+        ChatStore.shared.updateSession(session)
+        return created.sessionId
+    }
+
+    private func runACPTurn(prompt: String, attachments: [ChatAttachment]) async {
+        do {
+            let sid = try await ensureACPSession()
+
+            // Build image & embedded file blocks
+            var images: [(String, String)] = []
+            var embeddedFiles: [(String, String)] = []
+            for att in attachments {
+                let url = URL(fileURLWithPath: att.localPath)
+                guard let data = try? Data(contentsOf: url) else { continue }
+                if att.isImage {
+                    images.append((att.mimeType, data.base64EncodedString()))
+                } else if let text = String(data: data, encoding: .utf8) {
+                    embeddedFiles.append(("file://\(att.fileName)", text))
+                }
+            }
+
+            let result = try await AntigravityACPClient.shared.sendPrompt(
+                sessionId: sid,
+                text: prompt,
+                images: images,
+                embeddedFiles: embeddedFiles
+            )
+            recordUsage(result.usage)
+            finishTurn(error: nil)
+        } catch {
+            logger.error("ACP turn failed: \(error.localizedDescription)")
+            finishTurn(error: error.localizedDescription)
+        }
+    }
+
+    private func runStreamJSONTurn(prompt: String) async {
+        do {
+            try await AntigravityManager.shared.ensureEnvironmentReady()
+        } catch {
+            finishTurn(error: error.localizedDescription)
+            return
+        }
+
+        let client = AntigravityStreamClient()
+        streamClient = client
+        let slug = selectedModel.contains("orchestrator") || selectedModel.contains("gpt-oss")
+            ? selectedModel
+            : "\(selectedModel)-\(selectedThoughtLevel)"
+
+        client.runTurn(
+            prompt: prompt,
+            cwd: session.workspacePath,
+            conversationId: acpSessionId,
+            modelSlug: slug,
+            effort: selectedThoughtLevel,
+            mode: selectedMode,
+            onConversationId: { [weak self] cid in
+                guard let self else { return }
+                self.acpSessionId = cid
+                self.session.acpSessionId = cid
+                ChatStore.shared.updateSession(self.session)
+            },
+            onTextDelta: { [weak self] delta in
+                self?.appendTextDelta(delta)
+            },
+            onToolStep: { [weak self] payload in
+                self?.upsertToolCall(payload)
+            },
+            onComplete: { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let res):
+                    self.recordUsage(res.usage)
+                    self.finishTurn(error: nil)
+                case .failure(let err):
+                    self.finishTurn(error: err.localizedDescription)
+                }
+            }
+        )
+    }
+
+    // MARK: - Model / Effort / Mode Switching
+
+    func changeModel(_ modelValue: String) {
+        selectedModel = modelValue
+        session.modelId = modelValue
+        ChatStore.shared.updateSession(session)
+        guard let sid = acpSessionId, AntigravityACPClient.shared.isConnected else { return }
+        Task {
+            if let updated = try? await AntigravityACPClient.shared.setConfigOption(sessionId: sid, configId: "model", value: modelValue) {
+                applyConfigOptions(updated)
+            }
+        }
+    }
+
+    func changeThoughtLevel(_ level: String) {
+        selectedThoughtLevel = level
+        session.thoughtLevel = level
+        ChatStore.shared.updateSession(session)
+        guard let sid = acpSessionId, AntigravityACPClient.shared.isConnected else { return }
+        Task {
+            if let updated = try? await AntigravityACPClient.shared.setConfigOption(sessionId: sid, configId: "thought_level", value: level) {
+                applyConfigOptions(updated)
+            }
+        }
+    }
+
+    func changeMode(_ modeId: String) {
+        selectedMode = modeId
+        session.modeId = modeId
+        ChatStore.shared.updateSession(session)
+        guard let sid = acpSessionId, AntigravityACPClient.shared.isConnected else { return }
+        Task {
+            try? await AntigravityACPClient.shared.setMode(sessionId: sid, modeId: modeId)
+        }
+    }
+
+    func changeWorkspace(_ newPath: String) {
+        session.workspacePath = newPath
+        acpSessionId = nil
+        session.acpSessionId = nil
+        ChatStore.shared.updateSession(session)
+    }
+
+    // MARK: - Permission Approvals
+
+    func respondPermission(_ request: ACPPendingPermission, option: ACPPermissionOption) {
+        AntigravityACPClient.shared.respondPermission(rpcId: request.rpcId, optionId: option.optionId)
+        pendingPermissions.removeAll { $0.id == request.id }
+        if pendingPermissions.isEmpty {
+            ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
+        }
+    }
+
+    // MARK: - ACP Event Handling
+
+    private func handleACPEvent(_ event: ACPEvent) {
+        switch event {
+        case .textDelta(let sid, let text):
+            guard sid == acpSessionId || acpSessionId == nil else { return }
+            appendTextDelta(text)
+
+        case .thoughtDelta(let sid, let text):
+            guard sid == acpSessionId || acpSessionId == nil else { return }
+            appendThoughtDelta(text)
+
+        case .toolCall(let sid, let payload), .toolCallUpdate(let sid, let payload):
+            guard sid == acpSessionId || acpSessionId == nil else { return }
+            upsertToolCall(payload)
+
+        case .permissionRequest(let req):
+            guard req.sessionId == acpSessionId || acpSessionId == nil else { return }
+            if !pendingPermissions.contains(where: { $0.id == req.id }) {
+                pendingPermissions.append(req)
+                ChatStore.shared.pendingApprovalSessionIds.insert(sessionId)
+            }
+
+        case .availableCommands(let sid, let cmds):
+            guard sid == acpSessionId || acpSessionId == nil else { return }
+            if !cmds.isEmpty { availableSlashCommands = cmds }
+
+        case .usageUpdate(let sid, let used, let size):
+            guard sid == acpSessionId || acpSessionId == nil else { return }
+            contextWindow = ACPContextWindow(used: used, size: size)
+
+        case .sessionTitleUpdate(let sid, let title):
+            guard sid == acpSessionId else { return }
+            session.title = title
+            ChatStore.shared.updateSession(session)
+
+        case .modeUpdate(let sid, let modeId):
+            guard sid == acpSessionId else { return }
+            selectedMode = modeId
+            session.modeId = modeId
+
+        case .configOptionsUpdate(let sid, let opts):
+            guard sid == acpSessionId else { return }
+            applyConfigOptions(opts)
+
+        case .stderrLine(let line):
+            if line.localizedCaseInsensitiveContains("authentication required") ||
+               line.localizedCaseInsensitiveContains("not authenticated") {
+                errorBanner = "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key."
+            }
+
+        case .processExited(let code):
+            if isStreaming {
+                finishTurn(error: "Antigravity process exited (code \(code)).")
+            }
+        }
+    }
+
+    // MARK: - Assistant Block Mutation Helpers
+
+    private func activeMessageIndex() -> Int? {
+        if let id = activeAssistantMessageId, let idx = messages.lastIndex(where: { $0.id == id }) {
+            return idx
+        }
+        return messages.lastIndex(where: { $0.role == .assistant })
+    }
+
+    private func appendTextDelta(_ delta: String) {
+        guard let idx = activeMessageIndex() else { return }
+        if let last = messages[idx].blocks.last, last.kind == .text {
+            messages[idx].blocks[messages[idx].blocks.count - 1].content += delta
+        } else {
+            messages[idx].blocks.append(ChatBlock(kind: .text, content: delta))
+        }
+    }
+
+    private func appendThoughtDelta(_ delta: String) {
+        guard let idx = activeMessageIndex() else { return }
+        if let last = messages[idx].blocks.last, last.kind == .thinking {
+            messages[idx].blocks[messages[idx].blocks.count - 1].content += delta
+        } else {
+            messages[idx].blocks.append(ChatBlock(kind: .thinking, content: delta, startedAt: Date()))
+        }
+    }
+
+    private func upsertToolCall(_ payload: ACPToolCallPayload) {
+        guard let idx = activeMessageIndex() else { return }
+        if let bIdx = messages[idx].blocks.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == payload.toolCallId }) {
+            messages[idx].blocks[bIdx].toolStatus = payload.status
+            if !payload.title.isEmpty { messages[idx].blocks[bIdx].toolTitle = payload.title }
+            if !payload.argsSummary.isEmpty { messages[idx].blocks[bIdx].toolArgs = payload.argsSummary }
+            if !payload.outputText.isEmpty { messages[idx].blocks[bIdx].toolOutput = payload.outputText }
+            if let dp = payload.diffPath { messages[idx].blocks[bIdx].diffPath = dp }
+            if let oldT = payload.diffOldText { messages[idx].blocks[bIdx].diffOldText = oldT }
+            if let newT = payload.diffNewText { messages[idx].blocks[bIdx].diffNewText = newT }
+            if payload.status == "completed" || payload.status == "failed" {
+                messages[idx].blocks[bIdx].finishedAt = Date()
+            }
+        } else {
+            messages[idx].blocks.append(ChatBlock(
+                kind: .toolCall,
+                content: payload.title,
+                toolCallId: payload.toolCallId,
+                toolName: payload.name,
+                toolTitle: payload.title,
+                toolKind: payload.kind,
+                toolStatus: payload.status,
+                toolArgs: payload.argsSummary,
+                toolOutput: payload.outputText,
+                diffPath: payload.diffPath,
+                diffOldText: payload.diffOldText,
+                diffNewText: payload.diffNewText,
+                startedAt: Date()
+            ))
+        }
+    }
+
+    private func recordUsage(_ usage: ACPUsage?) {
+        guard let usage else { return }
+        if let idx = activeMessageIndex() {
+            messages[idx].usage = usage
+        }
+        session.totalInputTokens += usage.inputTokens
+        session.totalOutputTokens += usage.outputTokens
+        session.totalThoughtTokens += usage.thoughtTokens
+    }
+
+    private func finishTurn(error: String?) {
+        isStreaming = false
+        ChatStore.shared.activeSessionIds.remove(sessionId)
+
+        if let error, !error.isEmpty {
+            errorBanner = error
+            if let idx = activeMessageIndex() {
+                messages[idx].blocks.append(ChatBlock(kind: .info, content: error))
+            }
+        } else if let idx = activeMessageIndex() {
+            let preview = messages[idx].blocks
+                .filter { $0.kind == .text }
+                .map(\.content)
+                .joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !preview.isEmpty {
+                session.lastMessagePreview = String(preview.prefix(120))
+                NotificationHelper.shared.notifyTurnFinished(title: session.title, preview: preview)
+            }
+        }
+
+        ChatStore.shared.saveMessages(messages, for: sessionId)
+        ChatStore.shared.updateSession(session)
+    }
+
+    private func applySessionMetadata(_ res: ACPSessionCreateResult) {
+        if !res.availableModes.isEmpty { availableModes = res.availableModes }
+        if let m = res.currentModeId { selectedMode = m; session.modeId = m }
+        applyConfigOptions(res.configOptions)
+    }
+
+    private func applyConfigOptions(_ options: [ACPConfigOption]) {
+        for opt in options {
+            switch opt.id {
+            case "model":
+                if let choices = opt.options, !choices.isEmpty { availableModels = choices }
+                if let cur = opt.currentValue { selectedModel = cur; session.modelId = cur }
+            case "thought_level":
+                if let choices = opt.options, !choices.isEmpty { availableThoughtLevels = choices }
+                if let cur = opt.currentValue { selectedThoughtLevel = cur; session.thoughtLevel = cur }
+            case "mode":
+                if let cur = opt.currentValue { selectedMode = cur; session.modeId = cur }
+            default:
+                break
+            }
+        }
+    }
+
+    func displayNameForModel(_ value: String) -> String {
+        availableModels.first(where: { $0.value == value })?.name ?? value
+    }
+
+    // MARK: - Defaults (Latest Antigravity 2026 Models & Modes)
+
+    static let defaultModelChoices: [ACPConfigChoice] = [
+        .init(value: "gemini-4-neon", name: "Gemini 4 Neon", description: "Frontier reasoning model"),
+        .init(value: "gemini-4-carbon", name: "Gemini 4 Carbon", description: "Balanced reasoning model"),
+        .init(value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Fast everyday coding model"),
+        .init(value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", description: "Planner + fast executor"),
+        .init(value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", description: "Carbon planner + executor"),
+        .init(value: "claude-opus-5-5", name: "Claude Opus 5.5", description: "Anthropic frontier model"),
+        .init(value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: "Anthropic balanced model"),
+    ]
+
+    static let defaultThoughtChoices: [ACPConfigChoice] = [
+        .init(value: "low", name: "Low", description: nil),
+        .init(value: "medium", name: "Medium", description: nil),
+        .init(value: "high", name: "High", description: nil),
+        .init(value: "xhigh", name: "Extra", description: nil),
+    ]
+
+    static let defaultModes: [ACPModeInfo] = [
+        .init(id: "default", name: "Default", description: "Ask before edits and commands."),
+        .init(id: "accept-edits", name: "Accept edits", description: "Approve file edits automatically."),
+        .init(id: "auto", name: "Auto", description: "Approve edits and safe commands automatically."),
+        .init(id: "plan", name: "Plan", description: "Plan carefully before executing."),
+    ]
+
+    static let defaultSlashCommands: [ACPSlashCommand] = [
+        .init(name: "goal", description: "Run autonomously until the goal is complete"),
+        .init(name: "plan", description: "Plan carefully before executing"),
+        .init(name: "boost", description: "Deep multi-agent reasoning loop"),
+        .init(name: "swarm", description: "Coordinate parallel worker agents"),
+        .init(name: "compact", description: "Summarize conversation to free context"),
+        .init(name: "grill-me", description: "Interactive design alignment interview"),
+        .init(name: "learn", description: "Save corrections as reusable skills or rules"),
+        .init(name: "clear", description: "Clear conversation transcript"),
+    ]
+}

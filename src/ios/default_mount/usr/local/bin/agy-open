@@ -1,0 +1,37 @@
+#!/bin/sh
+# agy-open — Antigravity iOS URL opener bridge for iSH-ARM64.
+# Routes http(s):// URLs (such as Google OAuth sign-in links from `agy`)
+# both via OSC 1337 (when running inside the interactive terminal) AND via
+# /tmp/.agy-open-url (watched by the iOS host even during headless/ACP runs).
+
+set -e
+
+ESC=$(printf '\033')
+BEL=$(printf '\007')
+
+emit_url() {
+    url="$1"
+    case "$url" in
+        http://*|https://*|about:*)
+            # Write to host-watched bridge file (atomic rename via tmp file)
+            tmp="/tmp/.agy-open-url.$$"
+            printf '%s\n' "$url" > "$tmp" 2>/dev/null && mv -f "$tmp" /tmp/.agy-open-url 2>/dev/null || true
+            # Also emit OSC 1337 marker for interactive terminal capture
+            printf '%s]1337;AntigravityOpenURL=%s%s\n' "$ESC" "$url" "$BEL"
+            printf 'Opened in Antigravity browser: %s\n' "$url"
+            ;;
+        *)
+            printf 'agy-open: ignoring non-web argument: %s\n' "$url" >&2
+            ;;
+    esac
+}
+
+if [ $# -eq 0 ]; then
+    echo "Usage: agy-open <url>" >&2
+    exit 1
+fi
+
+for arg in "$@"; do
+    emit_url "$arg"
+done
+exit 0

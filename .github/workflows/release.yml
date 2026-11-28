@@ -1,0 +1,267 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [none, build-only, patch, minor, major]
+        default: patch
+      build_number:
+        description: Explicit build number (empty = auto)
+        type: string
+        required: false
+      draft:
+        description: Publish as draft release
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build Antigravity iOS and publish unsigned IPA Release
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      INPUT_BUMP: ${{ inputs.bump }}
+      INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
+      INPUT_DRAFT: ${{ inputs.draft }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check runner environment
+        run: |
+          uname -m
+          test "$(uname -m)" = arm64 || {
+            echo "::error::iSH-ARM64 requires an Apple Silicon (arm64) runner"
+            exit 1
+          }
+          sw_vers
+          xcodebuild -version
+          df -h /
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* || true
+          sudo rm -rf "$HOME/Library/Developer/Xcode/DerivedData" || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          brew install meson ninja lld libarchive xcodegen
+          command -v meson ninja xcodegen
+
+      - name: Resolve release version
+        id: version
+        run: |
+          args=(--part "${INPUT_BUMP:-patch}")
+          if [ -n "${INPUT_BUILD_NUMBER}" ]; then
+            args+=(--build-number "$INPUT_BUILD_NUMBER")
+          fi
+          ./scripts/next-release.sh "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Update version.xcconfig
+        run: |
+          sed -i '' "s/^MARKETING_VERSION = .*/MARKETING_VERSION = ${{ steps.version.outputs.version }}/" version.xcconfig
+          sed -i '' "s/^CURRENT_PROJECT_VERSION = .*/CURRENT_PROJECT_VERSION = ${{ steps.version.outputs.build }}/" version.xcconfig
+          cat version.xcconfig
+
+      - name: Build iSH-ARM64 static libraries for iOS
+        run: ./deps/build_ish.sh release
+
+      - name: Build Alpine 3.21 aarch64 + Antigravity CLI rootfs
+        run: ./deps/prepare_alpine_rootfs.sh
+
+      - name: Smoke-test Alpine + Antigravity CLI inside iSH-ARM64
+        run: ./scripts/test-guest-agy.sh
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive unsigned iOS app
+        run: |
+          mkdir -p build
+          set -o pipefail
+          xcodebuild \
+            -project Antigravity.xcodeproj \
+            -scheme Antigravity \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Antigravity.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            archive 2>&1 | tee build/xcodebuild.log
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          V="${{ steps.version.outputs.version }}"
+          B="${{ steps.version.outputs.build }}"
+          app="build/Antigravity.xcarchive/Products/Applications/Antigravity.app"
+          test -d "$app" || { echo "::error::Archive produced no Antigravity.app"; exit 1; }
+          test -f "$app/alpine-rootfs.zip" || { echo "::error::alpine-rootfs.zip missing from app bundle"; exit 1; }
+
+          got_v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          got_b=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")
+          if [ "$got_v" != "$V" ] || [ "$got_b" != "$B" ]; then
+            echo "::error::Archived app version is ${got_v} (${got_b}), expected ${V} (${B})"
+            exit 1
+          fi
+
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          ditto "$app" build/ipa/Payload/Antigravity.app
+          ipa="build/Antigravity-${V}-${B}-unsigned.ipa"
+          ( cd build/ipa && ditto -c -k --keepParent Payload "../$(basename "$ipa")" )
+          shasum -a 256 "$ipa" > "$ipa.sha256"
+          cat "$ipa.sha256"
+          size="$(du -h "$ipa" | cut -f1 | tr -d ' ')"
+          echo "IPA size: $size"
+
+          printf 'ipa=%s\n' "$ipa" >> "$GITHUB_OUTPUT"
+          printf 'size=%s\n' "$size" >> "$GITHUB_OUTPUT"
+
+      - name: Write release manifest
+        run: |
+          set -euo pipefail
+          mkdir -p releases
+          V="${{ steps.version.outputs.version }}"
+          B="${{ steps.version.outputs.build }}"
+          ipa="${{ steps.package.outputs.ipa }}"
+          agy_ver="$(cat deps/resources/agy-version.txt 2>/dev/null || echo unknown)"
+          cat > "releases/${V}-build${B}.json" <<JSON
+          {
+            "version": "${V}",
+            "build": ${B},
+            "commit": "${GITHUB_SHA}",
+            "agy_version": "${agy_ver}",
+            "ipa_sha256": "$(cut -d' ' -f1 "$ipa.sha256")",
+            "ipa_size": "${{ steps.package.outputs.size }}",
+            "distribution": "unsigned",
+            "xcode": "$(xcodebuild -version | sed -n 1p)",
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          JSON
+          cat "releases/${V}-build${B}.json"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-ios-${{ steps.version.outputs.version }}-build${{ steps.version.outputs.build }}
+          path: |
+            build/*.ipa
+            build/*.sha256
+            releases/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Commit manifest and tag release
+        run: |
+          set -euo pipefail
+          V="${{ steps.version.outputs.version }}"
+          B="${{ steps.version.outputs.build }}"
+          TAG="${{ steps.version.outputs.tag }}"
+
+          git config user.name "Jay-Void-BA"
+          git config user.email "yearly.robin.8j@icloud.com"
+          git add version.xcconfig "releases/${V}-build${B}.json"
+          if ! git diff --cached --quiet; then
+            git commit -m "Release ${V} (build ${B})"
+          fi
+          git tag -f "$TAG"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push origin "$TAG"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          V="${{ steps.version.outputs.version }}"
+          B="${{ steps.version.outputs.build }}"
+          TAG="${{ steps.version.outputs.tag }}"
+          ipa="${{ steps.package.outputs.ipa }}"
+          manifest="releases/${V}-build${B}.json"
+          sha="$(cut -d' ' -f1 "$ipa.sha256")"
+          size="${{ steps.package.outputs.size }}"
+          agy_ver="$(cat deps/resources/agy-version.txt 2>/dev/null || echo latest)"
+          xcode="$(xcodebuild -version | sed -n 1p)"
+
+          prev=$(git describe --tags --abbrev=0 "${GITHUB_SHA}^" 2>/dev/null || true)
+          if [ -n "$prev" ]; then
+            changes=$(git log --no-merges --pretty='- %s' -n 30 "${prev}..${GITHUB_SHA}")
+            range="Changes since ${prev}"
+          else
+            changes=$(git log --no-merges --pretty='- %s' -n 15 "${GITHUB_SHA}")
+            range="Highlights"
+          fi
+
+          cat > build/release-notes.md <<EOF
+          ## Antigravity for iOS ${V} (build ${B})
+
+          On-device **Antigravity CLI (\`agy\` v${agy_ver})** running locally inside an embedded **Alpine Linux 3.21 aarch64** environment powered by [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), with a native SwiftUI interface inspired by [OpenMinis](https://github.com/OpenMinis/OpenMinis).
+
+          > **Unsigned IPA**: Re-sign with your own Apple ID using **SideStore**, **AltStore**, **Sideloadly**, or install directly with **TrollStore**.
+
+          ### Installation
+          1. Download \`Antigravity-${V}-${B}-unsigned.ipa\`.
+          2. Install via **SideStore**, **AltStore**, **Sideloadly**, or **TrollStore**.
+          3. Launch **Antigravity** — first boot extracts the bundled Alpine Linux aarch64 + \`agy\` rootfs locally on your device.
+          4. Open **Settings → Antigravity Account** to sign in with Google OAuth or enter a Gemini API Key.
+
+          ### Build Details
+          - **Version**: \`${V}\` (build \`${B}\`)
+          - **Antigravity CLI**: \`v${agy_ver}\` (\`linux_arm64_musl\`, SHA-512 verified)
+          - **Guest OS**: Alpine Linux 3.21 (\`aarch64\`) on \`OpenMinis/ish-arm64\`
+          - **IPA**: \`Antigravity-${V}-${B}-unsigned.ipa\` (${size})
+          - **SHA-256**: \`${sha}\`
+          - **Toolchain**: ${xcode}
+          - **Commit**: \`${GITHUB_SHA}\`
+          - **Workflow Run**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}
+
+          ### ${range}
+          ${changes}
+          EOF
+
+          EXTRA_ARGS=()
+          if [ "${INPUT_DRAFT}" = "true" ]; then
+            EXTRA_ARGS+=(--draft)
+          fi
+
+          gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" \
+            --verify-tag \
+            --title "Antigravity iOS ${V} (build ${B})" \
+            --notes-file build/release-notes.md \
+            "${EXTRA_ARGS[@]}"
+
+          {
+            echo "### Antigravity iOS ${V} (build ${B})"
+            echo ""
+            echo "- **Tag**: \`${TAG}\`"
+            echo "- **Antigravity CLI**: \`v${agy_ver}\`"
+            echo "- **IPA**: ${size}, SHA-256 \`${sha}\`"
+            echo "- **Release**: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-failure-logs
+          path: |
+            build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7

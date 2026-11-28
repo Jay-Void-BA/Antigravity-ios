@@ -1,0 +1,636 @@
+//
+//  AntigravityACPClient.swift
+//  Antigravity for iOS — JSON-RPC 2.0 client driving `agy acp` inside iSH-ARM64
+//
+
+import Foundation
+import Combine
+
+enum ACPError: LocalizedError {
+    case notBooted
+    case agyNotInstalled
+    case processStartFailed
+    case rpcError(code: Int, message: String)
+    case invalidResponse
+    case processTerminated(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .notBooted: return "Alpine Linux iSH kernel is not booted."
+        case .agyNotInstalled: return "Antigravity CLI (agy) is not installed inside Alpine Linux."
+        case .processStartFailed: return "Failed to launch `agy acp` inside iSH-ARM64."
+        case .rpcError(let code, let msg): return "Antigravity ACP error (\(code)): \(msg)"
+        case .invalidResponse: return "Invalid JSON-RPC response from `agy acp`."
+        case .processTerminated(let code): return "`agy acp` exited unexpectedly (code \(code))."
+        }
+    }
+}
+
+@MainActor
+final class AntigravityACPClient: ObservableObject {
+    static let shared = AntigravityACPClient()
+    private let logger = AppLogger(category: "ACPClient")
+
+    @Published private(set) var isConnected = false
+    @Published private(set) var isStarting = false
+    @Published private(set) var serverInfo: ACPAgentInfo?
+    @Published private(set) var authMethods: [ACPAuthMethod] = []
+    @Published private(set) var tierInfo: ACPTierInfo?
+    @Published private(set) var lastStderr: String = ""
+
+    let eventSubject = PassthroughSubject<ACPEvent, Never>()
+
+    private var process: ISHInteractiveProcess?
+    private var nextId: Int = 1
+    private var pendingCalls: [String: CheckedContinuation<[String: JSONValue], Error>] = [:]
+    private var currentCwd: String = "/root/workspace"
+
+    private init() {}
+
+    func ensureConnected(cwd: String? = nil) async throws {
+        if isConnected, let proc = process, proc.isRunning {
+            return
+        }
+        try await start(cwd: cwd ?? AppSettings.shared.defaultWorkspace)
+    }
+
+    func start(cwd: String) async throws {
+        if isStarting {
+            // Brief wait if another caller is already starting
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                if isConnected { return }
+                if !isStarting { break }
+            }
+            if isConnected { return }
+        }
+
+        try await AntigravityManager.shared.ensureEnvironmentReady()
+        guard ISHKernel.shared.isBooted else { throw ACPError.notBooted }
+        guard AntigravityManager.shared.isAgyBinaryPresent else { throw ACPError.agyNotInstalled }
+
+        stop()
+        isStarting = true
+        defer { isStarting = false }
+
+        currentCwd = cwd
+        let proc = ISHInteractiveProcess()
+        var args = ["acp"]
+        if AppSettings.shared.autoSkipPermissions {
+            args.append("--dangerously-skip-permissions")
+        }
+
+        let env = AntigravityManager.shared.buildExecutionEnvironment()
+        logger.info("Starting local `agy \(args.joined(separator: " "))` in \(cwd)")
+
+        let started = proc.start(
+            withExecutable: "/usr/local/bin/agy",
+            arguments: args,
+            workingDirectory: cwd,
+            environment: env,
+            lineCallback: { [weak self] line, isStdErr in
+                Task { @MainActor [weak self] in
+                    self?.handleOutputLine(line, isStdErr: isStdErr)
+                }
+            },
+            exitCallback: { [weak self] exitCode in
+                Task { @MainActor [weak self] in
+                    self?.handleProcessExit(exitCode)
+                }
+            }
+        )
+        guard started else {
+            logger.error("ISHInteractiveProcess failed to launch /usr/local/bin/agy")
+            throw ACPError.processStartFailed
+        }
+        process = proc
+
+        let initResult = try await sendInitialize()
+        serverInfo = initResult.agentInfo
+        authMethods = initResult.authMethods
+        isConnected = true
+        logger.info("Connected to \(initResult.agentInfo.name) v\(initResult.agentInfo.version)")
+    }
+
+    func stop() {
+        process?.terminate()
+        process = nil
+        isConnected = false
+        let calls = pendingCalls
+        pendingCalls.removeAll()
+        for (_, cont) in calls {
+            cont.resume(throwing: ACPError.processTerminated(-1))
+        }
+    }
+
+    // MARK: - ACP RPC Methods
+
+    private func sendInitialize() async throws -> ACPInitializeResult {
+        let params: [String: Any] = [
+            "protocolVersion": 1,
+            "clientCapabilities": [:] as [String: Any],
+            "clientInfo": [
+                "name": "Antigravity iOS",
+                "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+            ]
+        ]
+        let res = try await call(method: "initialize", params: params)
+        let protoVer = res["protocolVersion"]?.intValue ?? 1
+        let infoObj = res["agentInfo"]?.objectValue ?? [:]
+        let info = ACPAgentInfo(
+            name: infoObj["name"]?.stringValue ?? "Antigravity ACP Server",
+            version: infoObj["version"]?.stringValue ?? "unknown"
+        )
+        let methods: [ACPAuthMethod] = (res["authMethods"]?.arrayValue ?? []).compactMap { val in
+            guard let o = val.objectValue, let id = o["id"]?.stringValue, let name = o["name"]?.stringValue else { return nil }
+            return ACPAuthMethod(id: id, name: name, description: o["description"]?.stringValue)
+        }
+        let caps = res["agentCapabilities"]?.objectValue ?? [:]
+        let promptCaps = caps["promptCapabilities"]?.objectValue ?? [:]
+        let supportsImages = (promptCaps["image"] == .bool(true))
+        let supportsLoad = (caps["loadSession"] == .bool(true)) || (caps["load_session"] == .bool(true))
+        return ACPInitializeResult(
+            protocolVersion: protoVer,
+            agentInfo: info,
+            authMethods: methods,
+            supportsImages: supportsImages,
+            supportsLoadSession: supportsLoad
+        )
+    }
+
+    func createSession(cwd: String, mcpServers: [[String: Any]] = []) async throws -> ACPSessionCreateResult {
+        try await ensureConnected(cwd: cwd)
+        let res = try await call(method: "session/new", params: [
+            "cwd": cwd,
+            "mcpServers": mcpServers
+        ])
+        return parseSessionCreateResult(res)
+    }
+
+    func loadSession(sessionId: String, cwd: String) async throws -> ACPSessionCreateResult {
+        try await ensureConnected(cwd: cwd)
+        let res = try await call(method: "session/load", params: [
+            "sessionId": sessionId,
+            "cwd": cwd,
+            "mcpServers": [] as [[String: Any]]
+        ])
+        return parseSessionCreateResult(res, fallbackSessionId: sessionId)
+    }
+
+    func listRemoteSessions(cwd: String? = nil) async throws -> [ACPSessionSummary] {
+        try await ensureConnected(cwd: cwd)
+        var params: [String: Any] = [:]
+        if let cwd { params["cwd"] = cwd }
+        let res = try await call(method: "session/list", params: params)
+        let arr = res["sessions"]?.arrayValue ?? []
+        return arr.compactMap { item in
+            guard let o = item.objectValue,
+                  let sid = o["sessionId"]?.stringValue ?? o["id"]?.stringValue else { return nil }
+            return ACPSessionSummary(
+                sessionId: sid,
+                title: o["title"]?.stringValue ?? "Untitled Session",
+                cwd: o["cwd"]?.stringValue,
+                updatedAt: o["updatedAt"]?.stringValue
+            )
+        }
+    }
+
+    func sendPrompt(
+        sessionId: String,
+        text: String,
+        images: [(mimeType: String, base64Data: String)] = [],
+        embeddedFiles: [(uri: String, text: String)] = []
+    ) async throws -> ACPPromptResult {
+        try await ensureConnected()
+        var blocks: [[String: Any]] = []
+        for file in embeddedFiles {
+            blocks.append([
+                "type": "resource",
+                "resource": [
+                    "uri": file.uri,
+                    "text": file.text
+                ]
+            ])
+        }
+        for img in images {
+            blocks.append([
+                "type": "image",
+                "mimeType": img.mimeType,
+                "data": img.base64Data
+            ])
+        }
+        if !text.isEmpty {
+            blocks.append(["type": "text", "text": text])
+        }
+        let res = try await call(method: "session/prompt", params: [
+            "sessionId": sessionId,
+            "prompt": blocks
+        ])
+        let stopReason = res["stopReason"]?.stringValue ?? "end_turn"
+        var usage: ACPUsage?
+        if let u = res["usage"]?.objectValue {
+            usage = ACPUsage(
+                inputTokens: u["inputTokens"]?.intValue ?? 0,
+                outputTokens: u["outputTokens"]?.intValue ?? 0,
+                cachedReadTokens: u["cachedReadTokens"]?.intValue ?? 0,
+                cachedWriteTokens: u["cachedWriteTokens"]?.intValue ?? 0,
+                thoughtTokens: u["thoughtTokens"]?.intValue ?? 0,
+                totalTokens: u["totalTokens"]?.intValue ?? 0
+            )
+        }
+        return ACPPromptResult(stopReason: stopReason, usage: usage)
+    }
+
+    func cancelSession(sessionId: String) {
+        sendNotification(method: "session/cancel", params: ["sessionId": sessionId])
+    }
+
+    func setConfigOption(sessionId: String, configId: String, value: String) async throws -> [ACPConfigOption] {
+        let res = try await call(method: "session/set_config_option", params: [
+            "sessionId": sessionId,
+            "configId": configId,
+            "value": value
+        ])
+        return parseConfigOptions(res["configOptions"]?.arrayValue ?? [])
+    }
+
+    func setMode(sessionId: String, modeId: String) async throws {
+        _ = try await call(method: "session/set_mode", params: [
+            "sessionId": sessionId,
+            "modeId": modeId
+        ])
+    }
+
+    func setModel(sessionId: String, modelId: String) async throws {
+        _ = try await call(method: "session/set_model", params: [
+            "sessionId": sessionId,
+            "modelId": modelId
+        ])
+    }
+
+    func authenticate(methodId: String) async throws {
+        try await ensureConnected()
+        _ = try await call(method: "authenticate", params: ["methodId": methodId])
+    }
+
+    func logout() async throws {
+        try await ensureConnected()
+        _ = try await call(method: "auth/logout", params: [:])
+    }
+
+    func respondPermission(rpcId: JSONRPCID, optionId: String) {
+        let idVal: Any = {
+            switch rpcId {
+            case .int(let i): return i
+            case .string(let s): return s
+            }
+        }()
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": idVal,
+            "result": [
+                "outcome": [
+                    "outcome": "selected",
+                    "optionId": optionId
+                ]
+            ]
+        ]
+        writeJSON(payload)
+    }
+
+    func cancelPermission(rpcId: JSONRPCID) {
+        let idVal: Any = {
+            switch rpcId {
+            case .int(let i): return i
+            case .string(let s): return s
+            }
+        }()
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": idVal,
+            "result": [
+                "outcome": ["outcome": "cancelled"]
+            ]
+        ]
+        writeJSON(payload)
+    }
+
+    // MARK: - Low-level JSON-RPC
+
+    private func call(method: String, params: [String: Any]) async throws -> [String: JSONValue] {
+        guard let proc = process, proc.isRunning else {
+            throw ACPError.processTerminated(-1)
+        }
+        let id = nextId
+        nextId += 1
+        let key = "\(id)"
+
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params
+        ]
+        return try await withCheckedThrowingContinuation { cont in
+            pendingCalls[key] = cont
+            writeJSON(payload)
+        }
+    }
+
+    private func sendNotification(method: String, params: [String: Any]) {
+        writeJSON([
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params
+        ])
+    }
+
+    private func writeJSON(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: []),
+              let line = String(data: data, encoding: .utf8) else { return }
+        _ = process?.writeLine(line)
+    }
+
+    // MARK: - Incoming Stream Handling
+
+    private func handleOutputLine(_ line: String, isStdErr: Bool) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if isStdErr {
+            lastStderr = trimmed
+            logger.debug("[agy stderr] \(trimmed)")
+            eventSubject.send(.stderrLine(trimmed))
+            // Detect OAuth URL printed on stderr if BROWSER shim didn't trigger
+            if let url = extractAuthURL(from: trimmed) {
+                OpenURLBroker.shared.offer(url)
+            }
+            return
+        }
+
+        guard trimmed.hasPrefix("{"),
+              let data = trimmed.data(using: .utf8),
+              let json = try? JSONDecoder().decode(JSONValue.self, from: data),
+              let root = json.objectValue else {
+            logger.debug("[agy stdout non-json] \(trimmed.prefix(160))")
+            return
+        }
+
+        let method = root["method"]?.stringValue
+        let hasId = root["id"] != nil
+
+        // 1. Server-to-client request (e.g. session/request_permission)
+        if let method, hasId, let rpcId = decodeID(root["id"]) {
+            handleServerRequest(id: rpcId, method: method, params: root["params"]?.objectValue ?? [:])
+            return
+        }
+
+        // 2. Notification (e.g. session/update)
+        if let method {
+            handleNotification(method: method, params: root["params"]?.objectValue ?? [:])
+            return
+        }
+
+        // 3. Response to our outgoing call
+        if hasId, let rpcId = decodeID(root["id"]) {
+            let key = rpcId.description
+            guard let cont = pendingCalls.removeValue(forKey: key) else { return }
+            if let errObj = root["error"]?.objectValue {
+                let code = errObj["code"]?.intValue ?? -1
+                let msg = errObj["message"]?.stringValue ?? "Unknown RPC error"
+                cont.resume(throwing: ACPError.rpcError(code: code, message: msg))
+            } else if let resObj = root["result"]?.objectValue {
+                cont.resume(returning: resObj)
+            } else {
+                cont.resume(returning: [:])
+            }
+        }
+    }
+
+    private func handleServerRequest(id: JSONRPCID, method: String, params: [String: JSONValue]) {
+        if method == "session/request_permission" {
+            let sid = params["sessionId"]?.stringValue ?? ""
+            let tcObj = params["toolCall"]?.objectValue ?? [:]
+            let payload = parseToolCall(tcObj)
+            let options: [ACPPermissionOption] = (params["options"]?.arrayValue ?? []).compactMap { val in
+                guard let o = val.objectValue,
+                      let oid = o["optionId"]?.stringValue,
+                      let name = o["name"]?.stringValue else { return nil }
+                return ACPPermissionOption(optionId: oid, name: name, kind: o["kind"]?.stringValue)
+            }
+            let req = ACPPendingPermission(rpcId: id, sessionId: sid, toolCall: payload, options: options)
+            NotificationHelper.shared.notifyPermissionNeeded(toolTitle: payload.title)
+            eventSubject.send(.permissionRequest(req))
+            return
+        }
+
+        // Unknown server request: return method-not-found error cleanly so server never hangs.
+        let idVal: Any = {
+            switch id {
+            case .int(let i): return i
+            case .string(let s): return s
+            }
+        }()
+        writeJSON([
+            "jsonrpc": "2.0",
+            "id": idVal,
+            "error": ["code": -32601, "message": "Method not supported by iOS client: \(method)"]
+        ])
+    }
+
+    private func handleNotification(method: String, params: [String: JSONValue]) {
+        guard method == "session/update" else { return }
+        let sid = params["sessionId"]?.stringValue ?? ""
+        guard let update = params["update"]?.objectValue,
+              let kind = update["sessionUpdate"]?.stringValue else { return }
+
+        switch kind {
+        case "agent_message_chunk":
+            if let text = update["content"]?.objectValue?["text"]?.stringValue, !text.isEmpty {
+                eventSubject.send(.textDelta(sessionId: sid, text: text))
+            }
+        case "agent_thought_chunk":
+            if let text = update["content"]?.objectValue?["text"]?.stringValue, !text.isEmpty {
+                eventSubject.send(.thoughtDelta(sessionId: sid, text: text))
+            }
+        case "tool_call":
+            eventSubject.send(.toolCall(sessionId: sid, payload: parseToolCall(update)))
+        case "tool_call_update":
+            eventSubject.send(.toolCallUpdate(sessionId: sid, payload: parseToolCall(update)))
+        case "available_commands_update":
+            let cmds: [ACPSlashCommand] = (update["availableCommands"]?.arrayValue ?? []).compactMap { val in
+                guard let o = val.objectValue, let name = o["name"]?.stringValue else { return nil }
+                return ACPSlashCommand(name: name, description: o["description"]?.stringValue)
+            }
+            eventSubject.send(.availableCommands(sessionId: sid, commands: cmds))
+        case "usage_update":
+            let used = update["used"]?.intValue ?? 0
+            let size = update["size"]?.intValue ?? 524_288
+            eventSubject.send(.usageUpdate(sessionId: sid, used: used, size: size))
+        case "session_info_update":
+            if let title = update["title"]?.stringValue, !title.isEmpty {
+                eventSubject.send(.sessionTitleUpdate(sessionId: sid, title: title))
+            }
+        case "current_mode_update":
+            if let modeId = update["currentModeId"]?.stringValue ?? update["modeId"]?.stringValue {
+                eventSubject.send(.modeUpdate(sessionId: sid, modeId: modeId))
+            }
+        case "config_option_update", "config_options_update":
+            let opts = parseConfigOptions(update["configOptions"]?.arrayValue ?? [])
+            if !opts.isEmpty {
+                eventSubject.send(.configOptionsUpdate(sessionId: sid, options: opts))
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleProcessExit(_ exitCode: Int) {
+        logger.warning("agy acp exited with code \(exitCode)")
+        isConnected = false
+        process = nil
+        let calls = pendingCalls
+        pendingCalls.removeAll()
+        for (_, cont) in calls {
+            cont.resume(throwing: ACPError.processTerminated(exitCode))
+        }
+        eventSubject.send(.processExited(exitCode))
+    }
+
+    // MARK: - Parsers
+
+    private func decodeID(_ val: JSONValue?) -> JSONRPCID? {
+        switch val {
+        case .int(let i): return .int(Int(i))
+        case .string(let s): return .string(s)
+        default: return nil
+        }
+    }
+
+    private func parseSessionCreateResult(_ res: [String: JSONValue], fallbackSessionId: String? = nil) -> ACPSessionCreateResult {
+        let sid = res["sessionId"]?.stringValue ?? fallbackSessionId ?? UUID().uuidString
+
+        let modelsObj = res["models"]?.objectValue
+        let availableModels: [ACPModelInfo] = (modelsObj?["availableModels"]?.arrayValue ?? []).compactMap { val in
+            guard let o = val.objectValue,
+                  let mid = o["modelId"]?.stringValue,
+                  let name = o["name"]?.stringValue else { return nil }
+            return ACPModelInfo(modelId: mid, name: name)
+        }
+        let currentModelId = modelsObj?["currentModelId"]?.stringValue
+
+        let modesObj = res["modes"]?.objectValue
+        let availableModes: [ACPModeInfo] = (modesObj?["availableModes"]?.arrayValue ?? []).compactMap { val in
+            guard let o = val.objectValue,
+                  let id = o["id"]?.stringValue,
+                  let name = o["name"]?.stringValue else { return nil }
+            return ACPModeInfo(id: id, name: name, description: o["description"]?.stringValue)
+        }
+        let currentModeId = modesObj?["currentModeId"]?.stringValue
+
+        let configOptions = parseConfigOptions(res["configOptions"]?.arrayValue ?? [])
+
+        var tier: ACPTierInfo?
+        if let metaAgy = res["_meta"]?.objectValue?["antigravity"]?.objectValue,
+           let tierObj = metaAgy["tier"]?.objectValue,
+           let tName = tierObj["name"]?.stringValue {
+            tier = ACPTierInfo(name: tName, id: tierObj["id"]?.stringValue, upgradeUri: tierObj["upgradeUri"]?.stringValue)
+            self.tierInfo = tier
+        }
+
+        return ACPSessionCreateResult(
+            sessionId: sid,
+            availableModels: availableModels,
+            currentModelId: currentModelId,
+            availableModes: availableModes,
+            currentModeId: currentModeId,
+            configOptions: configOptions,
+            tier: tier
+        )
+    }
+
+    private func parseConfigOptions(_ arr: [JSONValue]) -> [ACPConfigOption] {
+        arr.compactMap { val in
+            guard let o = val.objectValue,
+                  let id = o["id"]?.stringValue,
+                  let name = o["name"]?.stringValue else { return nil }
+            let choices: [ACPConfigChoice] = (o["options"]?.arrayValue ?? []).compactMap { cv in
+                guard let co = cv.objectValue,
+                      let value = co["value"]?.stringValue,
+                      let cname = co["name"]?.stringValue else { return nil }
+                return ACPConfigChoice(value: value, name: cname, description: co["description"]?.stringValue)
+            }
+            return ACPConfigOption(
+                id: id,
+                name: name,
+                category: o["category"]?.stringValue,
+                type: o["type"]?.stringValue,
+                currentValue: o["currentValue"]?.stringValue,
+                options: choices.isEmpty ? nil : choices
+            )
+        }
+    }
+
+    private func parseToolCall(_ obj: [String: JSONValue]) -> ACPToolCallPayload {
+        let id = obj["toolCallId"]?.stringValue ?? UUID().uuidString
+        let name = obj["name"]?.stringValue ?? "tool"
+        let title = obj["title"]?.stringValue ?? name
+        let kind = obj["kind"]?.stringValue ?? "other"
+        let status = obj["status"]?.stringValue ?? "in_progress"
+
+        var argsSummary = ""
+        if let rawInput = obj["rawInput"] ?? obj["args"] {
+            argsSummary = rawInput.prettyString()
+        }
+
+        var outputParts: [String] = []
+        var diffOld: String?
+        var diffNew: String?
+        var diffPath: String?
+
+        if let contentArr = obj["content"]?.arrayValue {
+            for item in contentArr {
+                guard let co = item.objectValue else { continue }
+                let ctype = co["type"]?.stringValue
+                if ctype == "diff" {
+                    diffPath = co["path"]?.stringValue
+                    diffOld = co["oldText"]?.stringValue
+                    diffNew = co["newText"]?.stringValue
+                } else if let inner = co["content"]?.objectValue, let t = inner["text"]?.stringValue {
+                    outputParts.append(t)
+                } else if let t = co["text"]?.stringValue {
+                    outputParts.append(t)
+                }
+            }
+        }
+        if outputParts.isEmpty, let rawOut = obj["rawOutput"] {
+            if let outStr = rawOut.objectValue?["output"]?.stringValue {
+                outputParts.append(outStr)
+            } else {
+                outputParts.append(rawOut.prettyString())
+            }
+        }
+
+        return ACPToolCallPayload(
+            toolCallId: id,
+            name: name,
+            title: title,
+            kind: kind,
+            status: status,
+            argsSummary: argsSummary,
+            outputText: outputParts.joined(separator: "\n"),
+            diffOldText: diffOld,
+            diffNewText: diffNew,
+            diffPath: diffPath
+        )
+    }
+
+    private func extractAuthURL(from text: String) -> URL? {
+        guard text.contains("accounts.google.com") || text.contains("antigravity.google") else { return nil }
+        let tokens = text.components(separatedBy: .whitespacesAndNewlines)
+        for tok in tokens where tok.hasPrefix("https://") {
+            if let u = URL(string: tok) { return u }
+        }
+        return nil
+    }
+}

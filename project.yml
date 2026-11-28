@@ -1,0 +1,113 @@
+name: Antigravity
+options:
+  bundleIdPrefix: io.github.jayvoidba
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  xcodeVersion: "16.0"
+
+configFiles:
+  Debug: version.xcconfig
+  Release: version.xcconfig
+
+targets:
+  Antigravity:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: src/ios
+        excludes:
+          - default_mount
+          - default_mount/**
+          - Info.plist
+          - Antigravity.entitlements
+          - Antigravity-Bridging-Header.h
+          - Assets.xcassets
+          - Assets.xcassets/**
+          - LaunchScreen.storyboard
+      - path: src/ios/Assets.xcassets
+      - path: src/ios/LaunchScreen.storyboard
+      - path: src/ios/default_mount
+        type: folder
+        buildPhase: resources
+      - path: deps/resources/alpine-rootfs.zip
+        buildPhase: resources
+      - path: deps/resources/libvdso.so.elf
+        buildPhase: resources
+        optional: true
+      - path: deps/resources/agy-version.txt
+        buildPhase: resources
+        optional: true
+      - path: deps/resources/RootfsPatch.bundle
+        type: folder
+        buildPhase: resources
+        optional: true
+    settings:
+      base:
+        PRODUCT_NAME: Antigravity
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.jayvoidba.antigravity
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: src/ios/Info.plist
+        CODE_SIGN_ENTITLEMENTS: src/ios/Antigravity.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: src/ios/Antigravity-Bridging-Header.h
+        SWIFT_VERSION: "5.0"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_BITCODE: NO
+        CLANG_ALLOW_NON_MODULAR_INCLUDES_IN_FRAMEWORK_MODULES: YES
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/deps/include"
+          - "$(SRCROOT)/deps/include/ish"
+          - "$(SRCROOT)/src/ios/iSH"
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/deps/libs"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]":
+          - "$(inherited)"
+          - "$(SRCROOT)/deps/libs/iphonesimulator"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lish_emu"
+          - "-lish"
+          - "-lfakefs"
+          - "-force_load"
+          - "$(SRCROOT)/deps/libs/libish_aot.a"
+          - "-lsqlite3"
+          - "-lresolv"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]":
+          - "$(inherited)"
+          - "-lish_emu"
+          - "-lish"
+          - "-lfakefs"
+          - "-force_load"
+          - "$(SRCROOT)/deps/libs/iphonesimulator/libish_aot.a"
+          - "-lsqlite3"
+          - "-lresolv"
+      configs:
+        Debug:
+          GCC_PREPROCESSOR_DEFINITIONS:
+            - "DEBUG=1"
+            - "ISH_INTERNAL=1"
+            - "GUEST_ARM64=1"
+            - "$(inherited)"
+        Release:
+          GCC_PREPROCESSOR_DEFINITIONS:
+            - "ISH_INTERNAL=1"
+            - "GUEST_ARM64=1"
+            - "$(inherited)"
+          SWIFT_COMPILATION_MODE: wholemodule
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+schemes:
+  Antigravity:
+    build:
+      targets:
+        Antigravity: all
+    archive:
+      config: Release

@@ -1,0 +1,256 @@
+//
+//  ACPProtocol.swift
+//  Antigravity for iOS — Agent Client Protocol (ACP v1) JSON-RPC 2.0 wire types
+//  Matches Google Antigravity CLI (`agy acp` 1.5.18+) protocol schema.
+//
+
+import Foundation
+
+/// JSON-RPC 2.0 ID supporting both integer and string IDs (`agy acp` uses string IDs on server requests).
+enum JSONRPCID: Codable, Hashable, CustomStringConvertible {
+    case int(Int)
+    case string(String)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let i = try? c.decode(Int.self) {
+            self = .int(i)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else {
+            throw DecodingError.typeMismatch(JSONRPCID.self, .init(codingPath: decoder.codingPath, debugDescription: "Expected Int or String"))
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .int(let i): try c.encode(i)
+        case .string(let s): try c.encode(s)
+        }
+    }
+
+    var description: String {
+        switch self {
+        case .int(let i): return "\(i)"
+        case .string(let s): return s
+        }
+    }
+}
+
+/// Arbitrary JSON value for flexible ACP payloads (tool arguments, outputs, metadata).
+enum JSONValue: Codable, Equatable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([JSONValue])
+    case object([String: JSONValue])
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() { self = .null }
+        else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+        else if let i = try? c.decode(Int64.self) { self = .int(i) }
+        else if let d = try? c.decode(Double.self) { self = .double(d) }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
+        else if let o = try? c.decode([String: JSONValue].self) { self = .object(o) }
+        else { self = .null }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .null: try c.encodeNil()
+        case .bool(let b): try c.encode(b)
+        case .int(let i): try c.encode(i)
+        case .double(let d): try c.encode(d)
+        case .string(let s): try c.encode(s)
+        case .array(let a): try c.encode(a)
+        case .object(let o): try c.encode(o)
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    var intValue: Int? {
+        switch self {
+        case .int(let i): return Int(i)
+        case .double(let d): return Int(d)
+        default: return nil
+        }
+    }
+
+    var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
+
+    var arrayValue: [JSONValue]? {
+        if case .array(let a) = self { return a }
+        return nil
+    }
+
+    func prettyString() -> String {
+        switch self {
+        case .string(let s): return s
+        default:
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            if let data = try? enc.encode(self), let str = String(data: data, encoding: .utf8) {
+                return str
+            }
+            return ""
+        }
+    }
+}
+
+// MARK: - ACP Models
+
+struct ACPAgentInfo: Codable, Equatable {
+    let name: String
+    let version: String
+}
+
+struct ACPAuthMethod: Codable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let description: String?
+}
+
+struct ACPModelInfo: Codable, Identifiable, Equatable {
+    let modelId: String
+    let name: String
+    var id: String { modelId }
+}
+
+struct ACPModeInfo: Codable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let description: String?
+}
+
+struct ACPConfigChoice: Codable, Identifiable, Equatable {
+    let value: String
+    let name: String
+    let description: String?
+    var id: String { value }
+}
+
+struct ACPConfigOption: Codable, Identifiable, Equatable {
+    let id: String
+    let name: String
+    let category: String?
+    let type: String?
+    var currentValue: String?
+    let options: [ACPConfigChoice]?
+}
+
+struct ACPSlashCommand: Codable, Identifiable, Equatable {
+    let name: String
+    let description: String?
+    var id: String { name }
+}
+
+struct ACPTierInfo: Codable, Equatable {
+    let name: String
+    let id: String?
+    let upgradeUri: String?
+}
+
+struct ACPUsage: Codable, Equatable {
+    var inputTokens: Int = 0
+    var outputTokens: Int = 0
+    var cachedReadTokens: Int = 0
+    var cachedWriteTokens: Int = 0
+    var thoughtTokens: Int = 0
+    var totalTokens: Int = 0
+}
+
+struct ACPContextWindow: Equatable {
+    var used: Int = 0
+    var size: Int = 524_288
+    var fraction: Double {
+        guard size > 0 else { return 0 }
+        return min(1.0, Double(used) / Double(size))
+    }
+}
+
+struct ACPPermissionOption: Codable, Identifiable, Equatable {
+    let optionId: String
+    let name: String
+    let kind: String?
+    var id: String { optionId }
+}
+
+struct ACPToolCallPayload: Equatable {
+    var toolCallId: String
+    var name: String
+    var title: String
+    var kind: String
+    var status: String
+    var argsSummary: String
+    var outputText: String
+    var diffOldText: String?
+    var diffNewText: String?
+    var diffPath: String?
+}
+
+struct ACPPendingPermission: Identifiable, Equatable {
+    let rpcId: JSONRPCID
+    let sessionId: String
+    let toolCall: ACPToolCallPayload
+    let options: [ACPPermissionOption]
+    var id: String { "\(rpcId.description)-\(toolCall.toolCallId)" }
+}
+
+struct ACPSessionSummary: Identifiable, Equatable {
+    let sessionId: String
+    let title: String
+    let cwd: String?
+    let updatedAt: String?
+    var id: String { sessionId }
+}
+
+struct ACPInitializeResult {
+    let protocolVersion: Int
+    let agentInfo: ACPAgentInfo
+    let authMethods: [ACPAuthMethod]
+    let supportsImages: Bool
+    let supportsLoadSession: Bool
+}
+
+struct ACPSessionCreateResult {
+    let sessionId: String
+    let availableModels: [ACPModelInfo]
+    let currentModelId: String?
+    let availableModes: [ACPModeInfo]
+    let currentModeId: String?
+    let configOptions: [ACPConfigOption]
+    let tier: ACPTierInfo?
+}
+
+struct ACPPromptResult {
+    let stopReason: String
+    let usage: ACPUsage?
+}
+
+enum ACPEvent {
+    case textDelta(sessionId: String, text: String)
+    case thoughtDelta(sessionId: String, text: String)
+    case toolCall(sessionId: String, payload: ACPToolCallPayload)
+    case toolCallUpdate(sessionId: String, payload: ACPToolCallPayload)
+    case permissionRequest(ACPPendingPermission)
+    case availableCommands(sessionId: String, commands: [ACPSlashCommand])
+    case usageUpdate(sessionId: String, used: Int, size: Int)
+    case sessionTitleUpdate(sessionId: String, title: String)
+    case modeUpdate(sessionId: String, modeId: String)
+    case configOptionsUpdate(sessionId: String, options: [ACPConfigOption])
+    case stderrLine(String)
+    case processExited(Int)
+}
