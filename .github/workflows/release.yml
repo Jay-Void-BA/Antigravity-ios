@@ -236,16 +236,18 @@ jobs:
           ${changes}
           EOF
 
-          EXTRA_ARGS=()
           if [ "${INPUT_DRAFT}" = "true" ]; then
-            EXTRA_ARGS+=(--draft)
+            gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" \
+              --verify-tag \
+              --draft \
+              --title "Antigravity iOS ${V} (build ${B})" \
+              --notes-file build/release-notes.md
+          else
+            gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" \
+              --verify-tag \
+              --title "Antigravity iOS ${V} (build ${B})" \
+              --notes-file build/release-notes.md
           fi
-
-          gh release create "$TAG" "$ipa" "$ipa.sha256" "$manifest" \
-            --verify-tag \
-            --title "Antigravity iOS ${V} (build ${B})" \
-            --notes-file build/release-notes.md \
-            "${EXTRA_ARGS[@]}"
 
           {
             echo "### Antigravity iOS ${V} (build ${B})"
