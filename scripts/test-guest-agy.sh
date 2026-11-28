@@ -94,3 +94,95 @@ else
     "$ISH_BIN" -f "$TEST_ROOTFS" /bin/sh -c 'cat /tmp/acp-ci-err.log 2>/dev/null || true'
     exit 1
 fi
+
+echo "==> 4. Verifying 64-bit SCM_RIGHTS fd-passing + PTY tool completion inside iSH-ARM64..."
+"$ISH_BIN" -f "$TEST_ROOTFS" /usr/bin/python3 -c '
+import array, fcntl, os, pty, select, socket, subprocess, sys, termios, time
+
+# A) Test 64-bit ARM64 SCM_RIGHTS passing 3 fds (pipe + PTY slave) with MSG_CMSG_CLOEXEC
+s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+master, slave = pty.openpty()
+r_pipe, w_pipe = os.pipe()
+os.write(w_pipe, b"SCM_PIPE_OK")
+os.close(w_pipe)
+
+fds_out = array.array("i", [slave, slave, r_pipe])
+s1.sendmsg([b"URPC_HDR"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds_out)])
+os.close(slave)
+os.close(r_pipe)
+
+MSG_CMSG_CLOEXEC = 0x40000000
+msg, ancdata, flags, _ = s2.recvmsg(64, socket.CMSG_SPACE(4 * 4), MSG_CMSG_CLOEXEC)
+assert msg == b"URPC_HDR", f"unexpected msg {msg!r}"
+fds_in = array.array("i")
+for cmsg_level, cmsg_type, cmsg_data in ancdata:
+    if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:
+        fds_in.frombytes(cmsg_data[:len(cmsg_data) - (len(cmsg_data) % fds_in.itemsize)])
+assert len(fds_in) == 3, f"expected 3 fds over SCM_RIGHTS, got {len(fds_in)}: {list(fds_in)}"
+for fd in fds_in:
+    assert fcntl.fcntl(fd, fcntl.F_GETFD) & fcntl.FD_CLOEXEC, f"fd {fd} missing FD_CLOEXEC"
+
+# Verify pipe fd transferred cleanly
+pipe_data = os.read(fds_in[2], 64)
+assert pipe_data == b"SCM_PIPE_OK", f"bad pipe data: {pipe_data!r}"
+os.close(fds_in[2])
+
+# B) Spawn a child command on the transferred PTY slave with setsid + TIOCSCTTY,
+# then verify PTY master drains full output AND reaches EOF immediately (no hang!).
+def setup_ctty():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(
+    ["/bin/sh", "-c", "uname -a; echo TOOL_PTY_RETURN_OK"],
+    stdin=fds_in[0], stdout=fds_in[1], stderr=fds_in[1],
+    preexec_fn=setup_ctty, close_fds=True,
+)
+os.close(fds_in[0])
+os.close(fds_in[1])
+
+os.set_blocking(master, False)
+ep = select.epoll()
+ep.register(master, select.EPOLLIN | select.EPOLLRDHUP | select.EPOLLET)
+chunks = []
+deadline = time.monotonic() + 10.0
+eof = False
+while time.monotonic() < deadline and not eof:
+    while True:
+        try:
+            b = os.read(master, 4096)
+            if not b:
+                eof = True
+                break
+            chunks.append(b)
+        except BlockingIOError:
+            break
+        except OSError:
+            eof = True
+            break
+    if not eof:
+        ev = ep.poll(1.0)
+        if any(m & (select.EPOLLHUP | select.EPOLLERR | select.EPOLLRDHUP) for _, m in ev):
+            # Drain any remaining bytes after hangup
+            while True:
+                try:
+                    b = os.read(master, 4096)
+                    if not b:
+                        break
+                    chunks.append(b)
+                except OSError:
+                    break
+            eof = True
+
+rc = proc.wait(timeout=5)
+ep.close()
+os.close(master)
+s1.close()
+s2.close()
+
+out = b"".join(chunks).decode("utf-8", "replace")
+assert eof, "PTY master did not return EOF after child exited!"
+assert rc == 0, f"child exited with {rc}"
+assert "TOOL_PTY_RETURN_OK" in out, f"missing output from PTY tool: {out!r}"
+print("OK: SCM_RIGHTS (3 fds) + PTY setsid/TIOCSCTTY + EPOLLET EOF returned cleanly!")
+'

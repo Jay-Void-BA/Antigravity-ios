@@ -578,6 +578,8 @@ final class ChatViewModel: ObservableObject {
         guard let idx = activeMessageIndex() else { return }
         if let bIdx = messages[idx].blocks.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == payload.toolCallId }) {
             messages[idx].blocks[bIdx].toolStatus = payload.status
+            if !payload.name.isEmpty { messages[idx].blocks[bIdx].toolName = payload.name }
+            if !payload.kind.isEmpty { messages[idx].blocks[bIdx].toolKind = payload.kind }
             if !payload.title.isEmpty { messages[idx].blocks[bIdx].toolTitle = payload.title }
             if !payload.argsSummary.isEmpty { messages[idx].blocks[bIdx].toolArgs = payload.argsSummary }
             if !payload.outputText.isEmpty { messages[idx].blocks[bIdx].toolOutput = payload.outputText }
@@ -588,13 +590,16 @@ final class ChatViewModel: ObservableObject {
                 messages[idx].blocks[bIdx].finishedAt = Date()
             }
         } else {
+            let fallbackName = payload.name.isEmpty ? "tool" : payload.name
+            let fallbackTitle = payload.title.isEmpty ? fallbackName : payload.title
+            let fallbackKind = payload.kind.isEmpty ? "other" : payload.kind
             messages[idx].blocks.append(ChatBlock(
                 kind: .toolCall,
-                content: payload.title,
+                content: fallbackTitle,
                 toolCallId: payload.toolCallId,
-                toolName: payload.name,
-                toolTitle: payload.title,
-                toolKind: payload.kind,
+                toolName: fallbackName,
+                toolTitle: fallbackTitle,
+                toolKind: fallbackKind,
                 toolStatus: payload.status,
                 toolArgs: payload.argsSummary,
                 toolOutput: payload.outputText,

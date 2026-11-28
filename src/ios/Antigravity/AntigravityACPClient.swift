@@ -293,6 +293,7 @@ final class AntigravityACPClient: ObservableObject {
     }
 
     func respondPermission(rpcId: JSONRPCID, optionId: String) {
+        logger.info("Responding to permission \(rpcId) with optionId=\(optionId)")
         let idVal: Any = {
             switch rpcId {
             case .int(let i): return i
@@ -468,9 +469,13 @@ final class AntigravityACPClient: ObservableObject {
                 eventSubject.send(.thoughtDelta(sessionId: sid, text: text))
             }
         case "tool_call":
-            eventSubject.send(.toolCall(sessionId: sid, payload: parseToolCall(update)))
+            let tc = parseToolCall(update, isUpdate: false)
+            logger.debug("tool_call id=\(tc.toolCallId) title=\(tc.title) status=\(tc.status)")
+            eventSubject.send(.toolCall(sessionId: sid, payload: tc))
         case "tool_call_update":
-            eventSubject.send(.toolCallUpdate(sessionId: sid, payload: parseToolCall(update)))
+            let tc = parseToolCall(update, isUpdate: true)
+            logger.debug("tool_call_update id=\(tc.toolCallId) status=\(tc.status)")
+            eventSubject.send(.toolCallUpdate(sessionId: sid, payload: tc))
         case "available_commands_update":
             let cmds: [ACPSlashCommand] = (update["availableCommands"]?.arrayValue ?? []).compactMap { val in
                 guard let o = val.objectValue, let name = o["name"]?.stringValue else { return nil }
@@ -586,11 +591,12 @@ final class AntigravityACPClient: ObservableObject {
         }
     }
 
-    private func parseToolCall(_ obj: [String: JSONValue]) -> ACPToolCallPayload {
+    private func parseToolCall(_ obj: [String: JSONValue], isUpdate: Bool = false) -> ACPToolCallPayload {
         let id = obj["toolCallId"]?.stringValue ?? UUID().uuidString
-        let name = obj["name"]?.stringValue ?? "tool"
-        let title = obj["title"]?.stringValue ?? name
-        let kind = obj["kind"]?.stringValue ?? "other"
+        let rawName = obj["name"]?.stringValue
+        let name = rawName ?? (isUpdate ? "" : "tool")
+        let title = obj["title"]?.stringValue ?? (isUpdate ? "" : name)
+        let kind = obj["kind"]?.stringValue ?? (isUpdate ? "" : "other")
         let status = obj["status"]?.stringValue ?? "in_progress"
 
         var argsSummary = ""

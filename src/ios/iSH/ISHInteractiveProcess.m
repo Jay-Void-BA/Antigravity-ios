@@ -311,7 +311,6 @@
         @try {
             char buf[8192];
             NSMutableData *pending = [NSMutableData data];
-            NSMutableString *lineBuf = [NSMutableString string];
             struct pollfd pfd = { .fd = fd, .events = POLLIN };
 
             while (!atomic_load_explicit(&self->_stopped, memory_order_acquire)) {
@@ -323,32 +322,20 @@
                 ssize_t n = read(fd, buf, sizeof(buf));
                 if (n > 0) {
                     [pending appendBytes:buf length:(NSUInteger)n];
-                    NSString *decoded = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding];
-                    if (decoded) {
-                        [pending setLength:0];
-                        [lineBuf appendString:decoded];
-                        [self flushLines:lineBuf isStdErr:isStdErr];
-                    } else if (pending.length > 65536) {
-                        NSString *fallback = [[NSString alloc] initWithData:pending encoding:NSISOLatin1StringEncoding] ?: @"";
-                        [pending setLength:0];
-                        [lineBuf appendString:fallback];
-                        [self flushLines:lineBuf isStdErr:isStdErr];
-                    }
+                    [self flushRawLines:pending isStdErr:isStdErr];
                 } else if (n == 0) {
                     break;
                 } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
                     break;
                 }
             }
-            if (pending.length > 0) {
-                NSString *tail = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding]
+            if (pending.length > 0 && self->_lineCallback) {
+                NSString *rem = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding]
                     ?: [[NSString alloc] initWithData:pending encoding:NSISOLatin1StringEncoding] ?: @"";
-                [lineBuf appendString:tail];
-            }
-            if (lineBuf.length > 0 && self->_lineCallback) {
-                NSString *rem = [lineBuf copy];
-                ISHInteractiveLineCallback cb = self->_lineCallback;
-                dispatch_async(dispatch_get_main_queue(), ^{ cb(rem, isStdErr); });
+                if (rem.length > 0) {
+                    ISHInteractiveLineCallback cb = self->_lineCallback;
+                    dispatch_async(dispatch_get_main_queue(), ^{ cb(rem, isStdErr); });
+                }
             }
         } @finally {
             int32_t left = atomic_fetch_sub_explicit(&self->_liveReaders, 1, memory_order_acq_rel) - 1;
@@ -359,13 +346,17 @@
     });
 }
 
-- (void)flushLines:(NSMutableString *)lineBuf isStdErr:(BOOL)isStdErr {
-    while (YES) {
-        NSRange nl = [lineBuf rangeOfString:@"\n"];
-        if (nl.location == NSNotFound) break;
-        NSString *line = [lineBuf substringToIndex:nl.location];
-        [lineBuf deleteCharactersInRange:NSMakeRange(0, nl.location + 1)];
+- (void)flushRawLines:(NSMutableData *)pending isStdErr:(BOOL)isStdErr {
+    while (pending.length > 0) {
+        const uint8_t *bytes = (const uint8_t *)pending.bytes;
+        const uint8_t *nl = memchr(bytes, '\n', pending.length);
+        if (!nl) break;
+        NSUInteger lineLen = (NSUInteger)(nl - bytes);
+        NSData *lineData = [NSData dataWithBytes:bytes length:lineLen];
+        [pending replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
         if (_lineCallback) {
+            NSString *line = [[NSString alloc] initWithData:lineData encoding:NSUTF8StringEncoding]
+                ?: [[NSString alloc] initWithData:lineData encoding:NSISOLatin1StringEncoding] ?: @"";
             ISHInteractiveLineCallback cb = _lineCallback;
             dispatch_async(dispatch_get_main_queue(), ^{ cb(line, isStdErr); });
         }
