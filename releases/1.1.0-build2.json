@@ -1,0 +1,11 @@
+{
+  "version": "1.1.0",
+  "build": 2,
+  "commit": "dc195650d518a21ce9794e35b9766a4565a8cb5b",
+  "agy_version": "on-demand",
+  "ipa_sha256": "f43084d68f07c7dd6f16951f3ba9586bde65533b786772d319ddc77f31c77730",
+  "ipa_size": "38M",
+  "distribution": "unsigned",
+  "xcode": "Xcode 26.6",
+  "built_at": "2026-11-28T05:38:28Z"
+}
