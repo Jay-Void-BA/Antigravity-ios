@@ -7,8 +7,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 "${RUSTC:-rustc}" --edition=2021 --test src/native/rootfs_zip.rs -o "$scratch/zip-test"
 "$scratch/zip-test"
-"${ZIG:-zig}" test src/native/terminal_ascii.zig -O ReleaseSafe -lc \
-    --cache-dir "$scratch/zig-cache" --global-cache-dir "$scratch/zig-global"
+# The Swift harness tests the Zig object with the same C ABI and link path as the app.
 bash deps/build_native.sh host "$scratch"
 
 sources=(src/ios/iSH/Terminal/ANSIParser.swift src/ios/iSH/Terminal/TerminalBuffer.swift

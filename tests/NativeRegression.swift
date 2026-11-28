@@ -4,6 +4,7 @@ import Foundation
 struct NativeRegression {
     static func main() throws {
         let temp = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        testASCIIPrefix()
         testTerminal()
         testManifest()
         try testArchive(in: temp, name: "sample.zip", entryCount: 3)
@@ -28,6 +29,24 @@ struct NativeRegression {
             #endif
         }
         print("Native terminal, ZIP, and updater checks passed")
+    }
+
+    private static func testASCIIPrefix() {
+        precondition(agy_printable_ascii_prefix(nil, 0) == 0)
+        var data = [UInt8](repeating: 0x61, count: 81)
+        for stop: UInt8 in [0, 0x1b, 0x7f, 0x80, 0xff] {
+            for index in data.indices {
+                data[index] = stop
+                let prefix = data.withUnsafeBufferPointer {
+                    agy_printable_ascii_prefix($0.baseAddress, $0.count)
+                }
+                precondition(prefix == index)
+                data[index] = 0x61
+            }
+        }
+        data.withUnsafeBufferPointer {
+            precondition(agy_printable_ascii_prefix($0.baseAddress, $0.count) == $0.count)
+        }
     }
 
     private static func testTerminal() {
