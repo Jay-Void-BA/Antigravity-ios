@@ -26,7 +26,9 @@ enum StreamingZIPExtractor {
     // The caller supplies a fresh directory and publishes it only after extraction succeeds.
     static func extract(zipURL: URL, to destination: URL, stripPrefix: String,
                         progress: ((Double, String) -> Void)? = nil) throws {
-        let archive = try Data(contentsOf: zipURL, options: .mappedIfSafe)
+        // The ZIP is a read-only app resource. Require a mapping to keep its
+        // compressed contents off the heap while validating and extracting.
+        let archive = try Data(contentsOf: zipURL, options: .alwaysMapped)
         try archive.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             let entries = try readDirectory(bytes, stripPrefix: stripPrefix)

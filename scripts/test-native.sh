@@ -7,7 +7,7 @@ trap 'rm -rf "$scratch"' EXIT
 
 "${RUSTC:-rustc}" --edition=2021 --test src/native/rootfs_zip.rs -o "$scratch/zip-test"
 "$scratch/zip-test"
-"${ZIG:-zig}" test src/native/terminal_ascii.zig -O ReleaseSafe \
+"${ZIG:-zig}" test src/native/terminal_ascii.zig -O ReleaseSafe -lc \
     --cache-dir "$scratch/zig-cache" --global-cache-dir "$scratch/zig-global"
 bash deps/build_native.sh host "$scratch"
 
