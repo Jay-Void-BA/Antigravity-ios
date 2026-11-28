@@ -52,6 +52,20 @@ check_prerequisites() {
 build_native_ish() {
     local BUILD_DIR="$ISH_DIR/build-native"
     log "Building native host iSH-ARM64 CLI & tools/fakefsify..."
+    # Guard against _FORTIFY_SOURCE overflow in sys_uname on runners with long hostnames (> 64 chars)
+    if grep -q 'strcpy(uts->hostname, hostname);' "$ISH_DIR/kernel/uname.c"; then
+        python3 - "$ISH_DIR/kernel/uname.c" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+s = s.replace(
+    'strcpy(uts->hostname, hostname);',
+    'snprintf(uts->hostname, sizeof(uts->hostname), "%s", hostname);'
+)
+open(p, "w").write(s)
+PY
+        log "Patched kernel/uname.c for bounded hostname copy"
+    fi
     cd "$ISH_DIR"
     if [ ! -f "$BUILD_DIR/build.ninja" ]; then
         meson setup "$BUILD_DIR" \

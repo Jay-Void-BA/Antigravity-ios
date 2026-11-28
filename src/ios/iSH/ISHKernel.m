@@ -58,6 +58,7 @@ extern __thread volatile int jit_crash_count;
 extern void (*exit_hook)(struct task *task, int code);
 extern void (*die_handler)(const char *msg);
 extern const char *sock_tmp_prefix;
+extern const char *uname_hostname_override;
 
 NSNotificationName const ISHProcessExitedNotification = @"ISHProcessExited";
 NSNotificationName const ISHTerminalOutputNotification = @"ISHTerminalOutput";
@@ -622,6 +623,7 @@ static void gov_tick(void) {
     ish_memory_governor_start();
     agy_start_fork_rate_governor();
     die_handler = embedded_die_handler;
+    uname_hostname_override = "antigravity";
 
     _rootPath = [rootPath copy];
     _dataPath = [rootPath stringByAppendingPathComponent:@"data"];
