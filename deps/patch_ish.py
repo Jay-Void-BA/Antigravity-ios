@@ -23,6 +23,7 @@ before compiling iOS static libraries and the native macOS rootfs builder:
 5. kernel/pidfd.c & kernel/exit.c:
    - Fix pidfd_open race / already-zombied child handling so fast tool exits are
      never missed; fix multi-threaded do_wait scanning &parent->children.
+   - Notify host process observers using the thread-group leader and exit status.
 6. fs/poll.c:
    - Exempt long-lived `agy` / `antigravity` ACP server processes from the 60s
      non-TTY idle safety-valve auto-exit.
@@ -738,6 +739,17 @@ def patch_pidfd_and_wait(ish_dir: str) -> None:
         new_wait_loop,
         "list_for_each_entry(&parent->children, task, siblings)",
         "kernel/exit.c (multi-thread do_wait parent->children scan)",
+    )
+    replace_once(
+        exit_c,
+        "        if (exit_hook != NULL)\n            exit_hook(current, status);",
+        """        if (exit_hook != NULL) {
+            int process_status = leader->group->doing_group_exit
+                ? leader->group->group_exit_code : leader->exit_code;
+            exit_hook(leader, process_status);
+        }""",
+        "exit_hook(leader, process_status);",
+        "kernel/exit.c (observe process exit even when a worker exits last)",
     )
 
 

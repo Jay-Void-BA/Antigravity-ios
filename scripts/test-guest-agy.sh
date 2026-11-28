@@ -96,7 +96,7 @@ else
 fi
 
 echo "==> 4. Verifying 64-bit SCM_RIGHTS fd-passing + PTY tool completion inside iSH-ARM64..."
-"$ISH_BIN" -f "$TEST_ROOTFS" /usr/bin/python3 -c '
+PTY_OUT="$("$ISH_BIN" -f "$TEST_ROOTFS" /usr/bin/python3 -c '
 import array, fcntl, os, pty, select, socket, subprocess, sys, termios, time
 
 # A) Test 64-bit ARM64 SCM_RIGHTS passing 3 fds (pipe + PTY slave) with MSG_CMSG_CLOEXEC
@@ -185,4 +185,29 @@ assert eof, "PTY master did not return EOF after child exited!"
 assert rc == 0, f"child exited with {rc}"
 assert "TOOL_PTY_RETURN_OK" in out, f"missing output from PTY tool: {out!r}"
 print("OK: SCM_RIGHTS (3 fds) + PTY setsid/TIOCSCTTY + EPOLLET EOF returned cleanly!")
-'
+')"
+printf '%s\n' "$PTY_OUT"
+[[ "$PTY_OUT" == *"EPOLLET EOF returned cleanly!"* ]] || exit 1
+
+echo "==> 5. Verifying process exit from a worker thread..."
+python3 - "$ISH_BIN" "$TEST_ROOTFS" <<'PY'
+import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.argv[1], "-f", sys.argv[2], "/bin/sh", "-c",
+     '"$@"; printf "WORKER_EXIT=%s\\n" "$?"', "sh", "/usr/bin/python3", "-c", """
+import os, threading
+def worker():
+    print("WORKER_OUTPUT_OK", flush=True)
+    os._exit(17)
+thread = threading.Thread(target=worker)
+thread.start()
+thread.join()
+"""],
+    capture_output=True, text=True, timeout=20,
+)
+assert "WORKER_EXIT=17" in result.stdout, (result.returncode, result.stdout, result.stderr)
+assert "WORKER_OUTPUT_OK" in result.stdout, result.stdout
+print("OK: worker output and thread-group exit status returned")
+PY

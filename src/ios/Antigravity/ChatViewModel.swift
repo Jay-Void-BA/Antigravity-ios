@@ -5,7 +5,6 @@
 
 import Foundation
 import Combine
-import UIKit
 
 @MainActor
 final class ChatViewModelStore {
@@ -30,7 +29,7 @@ final class ChatViewModelStore {
 
     func removeViewModel(for sessionId: String) {
         if let vm = cache.removeValue(forKey: sessionId) {
-            if vm.isStreaming { vm.stopStreaming() }
+            vm.abandonTurn()
         }
         accessOrder.removeAll { $0 == sessionId }
     }
@@ -98,6 +97,10 @@ final class ChatViewModel: ObservableObject {
     private var acpSessionId: String?
     private var cancellables = Set<AnyCancellable>()
     private var streamClient: AntigravityStreamClient?
+    private var turnTask: Task<Void, Never>?
+    private var turnId: UUID?
+    private var turnTransport: EngineTransportMode?
+    private var isStopping = false
     private var activeAssistantMessageId: String?
     private var checkpointTask: Task<Void, Never>?
     private var needsTranscriptRecap = false
@@ -118,7 +121,6 @@ final class ChatViewModel: ObservableObject {
 
     private func subscribeACPEvents() {
         AntigravityACPClient.shared.eventSubject
-            .receive(on: DispatchQueue.main)
             .sink { [weak self] event in
                 self?.handleACPEvent(event)
             }
@@ -183,6 +185,8 @@ final class ChatViewModel: ObservableObject {
     func sendMessage() {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
+        let clearsTranscript = trimmed == "/clear" || trimmed == "/new"
+        guard !isStreaming || clearsTranscript else { return }
 
         errorBanner = nil
         let attachments = pendingAttachments
@@ -192,7 +196,8 @@ final class ChatViewModel: ObservableObject {
         showMentionMenu = false
 
         // Local shortcut commands
-        if trimmed == "/clear" || trimmed == "/new" {
+        if clearsTranscript {
+            abandonTurn()
             messages.removeAll()
             acpSessionId = nil
             session.acpSessionId = nil
@@ -208,7 +213,6 @@ final class ChatViewModel: ObservableObject {
         }
         session.lastMessagePreview = trimmed.isEmpty ? "Sent \(attachments.count) attachment(s)" : trimmed
         ChatStore.shared.updateSession(session)
-        ChatStore.shared.saveMessages(messages, for: sessionId)
 
         let assistantMsg = ChatMessage(
             role: .assistant,
@@ -222,32 +226,44 @@ final class ChatViewModel: ObservableObject {
         isStreaming = true
         ChatStore.shared.activeSessionIds.insert(sessionId)
 
-        Task {
-            if AppSettings.shared.engineTransport == .streamJSON {
-                await runStreamJSONTurn(prompt: trimmed)
+        let id = UUID()
+        let transport = AppSettings.shared.engineTransport
+        turnId = id
+        turnTransport = transport
+        turnTask = Task {
+            if transport == .streamJSON {
+                await runStreamJSONTurn(id: id, prompt: trimmed)
             } else {
-                await runACPTurn(prompt: trimmed, attachments: attachments)
+                await runACPTurn(id: id, prompt: trimmed, attachments: attachments)
             }
         }
     }
 
     func stopStreaming() {
-        if AppSettings.shared.engineTransport == .streamJSON {
-            streamClient?.cancel()
-        } else if let sid = acpSessionId {
+        guard isStreaming, !isStopping else { return }
+        isStopping = true
+        if turnTransport == .acp, let sid = acpSessionId,
+           AntigravityACPClient.shared.cancelSession(sessionId: sid) {
+            clearPendingPermissions()
+            return
+        }
+        abandonTurn()
+    }
+
+    fileprivate func abandonTurn() {
+        guard isStreaming else { return }
+        if turnTransport == .acp, let sid = acpSessionId {
             AntigravityACPClient.shared.cancelSession(sessionId: sid)
         }
-        for perm in pendingPermissions {
-            AntigravityACPClient.shared.cancelPermission(rpcId: perm.rpcId)
-        }
-        pendingPermissions.removeAll()
-        ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
-        finishTurn(error: nil)
+        streamClient?.cancel()
+        turnTask?.cancel()
+        finishTurn(error: nil, cancelled: true)
     }
 
     // MARK: - ACP Execution
 
     private func ensureACPSession() async throws -> String {
+        try Task.checkCancellation()
         guard AntigravityManager.shared.isAgyBinaryPresent else {
             throw NSError(domain: "Antigravity", code: 404, userInfo: [
                 NSLocalizedDescriptionKey: AppLocalized("Antigravity CLI is not installed yet. Open Settings → Antigravity Runtime to download the official binary.")
@@ -257,8 +273,9 @@ final class ChatViewModel: ObservableObject {
         if !client.isConnected {
             isConnecting = true
             statusMessage = AppLocalized("Starting local Antigravity engine...")
-            defer { isConnecting = false; statusMessage = nil }
+            defer { if !Task.isCancelled { clearConnectionStatus() } }
             try await client.ensureConnected(cwd: session.workspacePath)
+            try Task.checkCancellation()
         }
 
         if let existing = acpSessionId {
@@ -270,18 +287,18 @@ final class ChatViewModel: ObservableObject {
             isReloadingSession = true
             statusMessage = AppLocalized("Restoring Antigravity session...")
             defer {
-                isConnecting = false
-                isReloadingSession = false
-                statusMessage = nil
+                if !Task.isCancelled { clearConnectionStatus() }
             }
             do {
                 let loaded = try await client.loadSession(sessionId: existing, cwd: session.workspacePath)
+                try Task.checkCancellation()
                 acpSessionId = loaded.sessionId
                 session.acpSessionId = loaded.sessionId
                 applySessionMetadata(loaded)
                 ChatStore.shared.updateSession(session)
                 return loaded.sessionId
             } catch {
+                try Task.checkCancellation()
                 logger.warning("session/load failed for \(existing) (\(error.localizedDescription)); creating fresh session with transcript recap")
                 acpSessionId = nil
                 needsTranscriptRecap = messages.count > 2
@@ -294,14 +311,21 @@ final class ChatViewModel: ObservableObject {
 
         isConnecting = true
         statusMessage = AppLocalized("Creating Antigravity session...")
-        defer { isConnecting = false; statusMessage = nil }
+        defer { if !Task.isCancelled { clearConnectionStatus() } }
 
         let created = try await client.createSession(cwd: session.workspacePath)
+        try Task.checkCancellation()
         acpSessionId = created.sessionId
         session.acpSessionId = created.sessionId
         applySessionMetadata(created)
         ChatStore.shared.updateSession(session)
         return created.sessionId
+    }
+
+    private func clearConnectionStatus() {
+        isConnecting = false
+        isReloadingSession = false
+        statusMessage = nil
     }
 
     private func buildContextRecapPrefix() -> String? {
@@ -323,7 +347,7 @@ final class ChatViewModel: ObservableObject {
         return lines.joined(separator: "\n") + "\n\n"
     }
 
-    private func runACPTurn(prompt: String, attachments: [ChatAttachment]) async {
+    private func runACPTurn(id: UUID, prompt: String, attachments: [ChatAttachment]) async {
         do {
             let sid = try await ensureACPSession()
 
@@ -354,21 +378,26 @@ final class ChatViewModel: ObservableObject {
                 images: images,
                 embeddedFiles: embeddedFiles
             )
+            guard turnId == id else { return }
             recordUsage(result.usage)
-            finishTurn(error: nil)
+            finishTurn(error: nil, cancelled: isStopping || result.stopReason == "cancelled")
         } catch {
+            guard turnId == id else { return }
             logger.error("ACP turn failed: \(error.localizedDescription)")
-            finishTurn(error: error.localizedDescription)
+            finishTurn(error: isStopping ? nil : error.localizedDescription, cancelled: isStopping)
         }
     }
 
-    private func runStreamJSONTurn(prompt: String) async {
+    private func runStreamJSONTurn(id: UUID, prompt: String) async {
         do {
+            try Task.checkCancellation()
             try await AntigravityManager.shared.ensureEnvironmentReady()
         } catch {
+            guard turnId == id else { return }
             finishTurn(error: error.localizedDescription)
             return
         }
+        guard turnId == id else { return }
 
         let client = AntigravityStreamClient()
         streamClient = client
@@ -384,19 +413,21 @@ final class ChatViewModel: ObservableObject {
             effort: selectedThoughtLevel,
             mode: selectedMode,
             onConversationId: { [weak self] cid in
-                guard let self else { return }
+                guard let self, self.turnId == id, self.acpSessionId != cid else { return }
                 self.acpSessionId = cid
                 self.session.acpSessionId = cid
                 ChatStore.shared.updateSession(self.session)
             },
             onTextDelta: { [weak self] delta in
-                self?.appendTextDelta(delta)
+                guard let self, self.turnId == id else { return }
+                self.appendTextDelta(delta)
             },
             onToolStep: { [weak self] payload in
-                self?.upsertToolCall(payload)
+                guard let self, self.turnId == id else { return }
+                self.upsertToolCall(payload)
             },
             onComplete: { [weak self] result in
-                guard let self else { return }
+                guard let self, self.turnId == id else { return }
                 switch result {
                 case .success(let res):
                     self.recordUsage(res.usage)
@@ -445,6 +476,8 @@ final class ChatViewModel: ObservableObject {
     }
 
     func changeWorkspace(_ newPath: String) {
+        guard session.workspacePath != newPath else { return }
+        abandonTurn()
         session.workspacePath = newPath
         acpSessionId = nil
         session.acpSessionId = nil
@@ -454,11 +487,17 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Permission Approvals
 
     func respondPermission(_ request: ACPPendingPermission, option: ACPPermissionOption) {
-        AntigravityACPClient.shared.respondPermission(rpcId: request.rpcId, optionId: option.optionId)
+        guard AntigravityACPClient.shared.respondPermission(request, optionId: option.optionId) else { return }
         pendingPermissions.removeAll { $0.id == request.id }
         if pendingPermissions.isEmpty {
             ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
         }
+    }
+
+    private func clearPendingPermissions() {
+        guard !pendingPermissions.isEmpty else { return }
+        pendingPermissions.removeAll()
+        ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
     }
 
     // MARK: - ACP Event Handling
@@ -467,25 +506,29 @@ final class ChatViewModel: ObservableObject {
         if let mySid = acpSessionId {
             return sid == mySid
         }
-        return isStreaming || isConnecting
+        return turnTransport == .acp && isConnecting
+    }
+
+    private func isCurrentACPPrompt(_ sid: String) -> Bool {
+        turnTransport == .acp && !isStopping && !isReloadingSession && sid == acpSessionId
     }
 
     private func handleACPEvent(_ event: ACPEvent) {
         switch event {
         case .textDelta(let sid, let text):
-            guard !isReloadingSession, matchesSession(sid) else { return }
+            guard isCurrentACPPrompt(sid) else { return }
             appendTextDelta(text)
 
         case .thoughtDelta(let sid, let text):
-            guard !isReloadingSession, matchesSession(sid) else { return }
+            guard isCurrentACPPrompt(sid) else { return }
             appendThoughtDelta(text)
 
         case .toolCall(let sid, let payload), .toolCallUpdate(let sid, let payload):
-            guard !isReloadingSession, matchesSession(sid) else { return }
+            guard isCurrentACPPrompt(sid) else { return }
             upsertToolCall(payload)
 
         case .permissionRequest(let req):
-            guard matchesSession(req.sessionId) else { return }
+            guard isCurrentACPPrompt(req.sessionId) else { return }
             if !pendingPermissions.contains(where: { $0.id == req.id }) {
                 pendingPermissions.append(req)
                 ChatStore.shared.pendingApprovalSessionIds.insert(sessionId)
@@ -514,15 +557,10 @@ final class ChatViewModel: ObservableObject {
             applyConfigOptions(opts)
 
         case .stderrLine(let line):
-            guard isStreaming || isConnecting else { return }
+            guard turnTransport == .acp else { return }
             if line.localizedCaseInsensitiveContains("authentication required") ||
                line.localizedCaseInsensitiveContains("not authenticated") {
                 errorBanner = AppLocalized("Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key.")
-            }
-
-        case .processExited(let code):
-            if isStreaming {
-                finishTurn(error: AppLocalized("Antigravity process exited (code %d).", Int32(code)))
             }
         }
     }
@@ -548,10 +586,9 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Assistant Block Mutation Helpers
 
     private func activeMessageIndex() -> Int? {
-        if let id = activeAssistantMessageId, let idx = messages.lastIndex(where: { $0.id == id }) {
-            return idx
-        }
-        return messages.lastIndex(where: { $0.role == .assistant })
+        guard let id = activeAssistantMessageId else { return nil }
+        if messages.last?.id == id { return messages.indices.last }
+        return messages.lastIndex { $0.id == id }
     }
 
     private func appendTextDelta(_ delta: String) {
@@ -577,18 +614,20 @@ final class ChatViewModel: ObservableObject {
     private func upsertToolCall(_ payload: ACPToolCallPayload) {
         guard let idx = activeMessageIndex() else { return }
         if let bIdx = messages[idx].blocks.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == payload.toolCallId }) {
-            messages[idx].blocks[bIdx].toolStatus = payload.status
-            if !payload.name.isEmpty { messages[idx].blocks[bIdx].toolName = payload.name }
-            if !payload.kind.isEmpty { messages[idx].blocks[bIdx].toolKind = payload.kind }
-            if !payload.title.isEmpty { messages[idx].blocks[bIdx].toolTitle = payload.title }
-            if !payload.argsSummary.isEmpty { messages[idx].blocks[bIdx].toolArgs = payload.argsSummary }
-            if !payload.outputText.isEmpty { messages[idx].blocks[bIdx].toolOutput = payload.outputText }
-            if let dp = payload.diffPath { messages[idx].blocks[bIdx].diffPath = dp }
-            if let oldT = payload.diffOldText { messages[idx].blocks[bIdx].diffOldText = oldT }
-            if let newT = payload.diffNewText { messages[idx].blocks[bIdx].diffNewText = newT }
+            var block = messages[idx].blocks[bIdx]
+            if let status = payload.status { block.toolStatus = status }
+            if !payload.name.isEmpty { block.toolName = payload.name }
+            if !payload.kind.isEmpty { block.toolKind = payload.kind }
+            if !payload.title.isEmpty { block.toolTitle = payload.title }
+            if !payload.argsSummary.isEmpty { block.toolArgs = payload.argsSummary }
+            if !payload.outputText.isEmpty { block.toolOutput = payload.outputText }
+            if let dp = payload.diffPath { block.diffPath = dp }
+            if let oldT = payload.diffOldText { block.diffOldText = oldT }
+            if let newT = payload.diffNewText { block.diffNewText = newT }
             if payload.status == "completed" || payload.status == "failed" {
-                messages[idx].blocks[bIdx].finishedAt = Date()
+                block.finishedAt = block.finishedAt ?? Date()
             }
+            messages[idx].blocks[bIdx] = block
         } else {
             let fallbackName = payload.name.isEmpty ? "tool" : payload.name
             let fallbackTitle = payload.title.isEmpty ? fallbackName : payload.title
@@ -600,13 +639,14 @@ final class ChatViewModel: ObservableObject {
                 toolName: fallbackName,
                 toolTitle: fallbackTitle,
                 toolKind: fallbackKind,
-                toolStatus: payload.status,
+                toolStatus: payload.status ?? "in_progress",
                 toolArgs: payload.argsSummary,
                 toolOutput: payload.outputText,
                 diffPath: payload.diffPath,
                 diffOldText: payload.diffOldText,
                 diffNewText: payload.diffNewText,
-                startedAt: Date()
+                startedAt: Date(),
+                finishedAt: payload.status == "completed" || payload.status == "failed" ? Date() : nil
             ))
         }
         scheduleCheckpointSave()
@@ -622,8 +662,15 @@ final class ChatViewModel: ObservableObject {
         session.totalThoughtTokens += usage.thoughtTokens
     }
 
-    private func finishTurn(error: String?) {
+    private func finishTurn(error: String?, cancelled: Bool = false) {
+        turnId = nil
+        turnTransport = nil
+        turnTask = nil
+        streamClient = nil
+        isStopping = false
         isStreaming = false
+        clearConnectionStatus()
+        clearPendingPermissions()
         ChatStore.shared.activeSessionIds.remove(sessionId)
 
         if let error, !error.isEmpty {
@@ -631,7 +678,7 @@ final class ChatViewModel: ObservableObject {
             if let idx = activeMessageIndex() {
                 messages[idx].blocks.append(ChatBlock(kind: .info, content: error))
             }
-        } else if let idx = activeMessageIndex() {
+        } else if !cancelled, let idx = activeMessageIndex() {
             let preview = messages[idx].blocks
                 .filter { $0.kind == .text }
                 .map(\.content)
@@ -643,7 +690,8 @@ final class ChatViewModel: ObservableObject {
             }
         }
 
-        ChatStore.shared.saveMessages(messages, for: sessionId)
+        activeAssistantMessageId = nil
+        checkpointNow()
         ChatStore.shared.updateSession(session)
     }
 

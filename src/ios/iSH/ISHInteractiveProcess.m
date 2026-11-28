@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdatomic.h>
+#include <sys/ioctl.h>
 #include "ish/kernel/init.h"
 #include "ish/kernel/calls.h"
 #include "ish/kernel/task.h"
@@ -27,9 +28,11 @@
     int _stderrReadFd;
     _Atomic BOOL _running;
     _Atomic BOOL _stopped;
+    _Atomic BOOL _draining;
     _Atomic int32_t _liveReaders;
     dispatch_queue_t _writeQueue;
     dispatch_queue_t _readerQueue;
+    dispatch_group_t _readGroup;
     ISHInteractiveLineCallback _lineCallback;
     ISHInteractiveExitCallback _exitCallback;
     id _exitObserver;
@@ -43,15 +46,22 @@
         _stderrReadFd = -1;
         atomic_init(&_running, NO);
         atomic_init(&_stopped, NO);
+        atomic_init(&_draining, NO);
         atomic_init(&_liveReaders, 0);
         _writeQueue = dispatch_queue_create("io.github.jayvoidba.antigravity.interactive.write", DISPATCH_QUEUE_SERIAL);
         _readerQueue = dispatch_queue_create("io.github.jayvoidba.antigravity.interactive.read", DISPATCH_QUEUE_CONCURRENT);
+        _readGroup = dispatch_group_create();
     }
     return self;
 }
 
 - (void)dealloc {
-    [self terminate];
+    // Reader and writer blocks retain the process until they release their descriptors.
+    if (_exitObserver) [[NSNotificationCenter defaultCenter] removeObserver:_exitObserver];
+    if (self.isRunning && _pid > 1) [ISHShellExecutor killProcessGroup:_pid];
+    if (_stdinWriteFd >= 0) close(_stdinWriteFd);
+    if (_stdoutReadFd >= 0) close(_stdoutReadFd);
+    if (_stderrReadFd >= 0) close(_stderrReadFd);
 }
 
 - (int)pid { return _pid; }
@@ -82,6 +92,7 @@
 
     fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
     fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
+    fcntl(inPipe[1], F_SETNOSIGPIPE, 1);
 
     struct task *saved_current = current;
     if (become_new_init_child() < 0) {
@@ -196,6 +207,7 @@
     _lineCallback = [lineCallback copy];
     _exitCallback = [exitCallback copy];
     atomic_store_explicit(&_stopped, NO, memory_order_release);
+    atomic_store_explicit(&_draining, NO, memory_order_release);
     atomic_store_explicit(&_running, YES, memory_order_release);
 
     __weak typeof(self) weakSelf = self;
@@ -209,9 +221,7 @@
         if (exitedPid != targetPid) return;
         int raw = [note.userInfo[@"code"] intValue];
         int exitCode = (raw & 0x7f) == 0 ? ((raw >> 8) & 0xff) : (128 + (raw & 0x7f));
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-            [weakSelf handleExitWithCode:exitCode];
-        });
+        [weakSelf handleExitWithCode:exitCode];
     }];
 
     task_start(task);
@@ -234,16 +244,21 @@
     NSData *copy = [data copy];
     dispatch_async(_writeQueue, ^{
         int fd = self->_stdinWriteFd;
-        if (fd < 0) return;
+        if (fd < 0 || !self.isRunning) return;
         const uint8_t *bytes = copy.bytes;
         size_t remaining = copy.length;
         while (remaining > 0) {
             ssize_t w = write(fd, bytes, remaining);
-            if (w < 0) {
-                if (errno == EINTR) continue;
-                break;
+            if (w <= 0) {
+                if (w < 0 && errno == EINTR) continue;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (self.isRunning && self->_pid > 1) {
+                        [ISHShellExecutor killProcessGroup:self->_pid];
+                    }
+                    [self handleExitWithCode:-1];
+                });
+                return;
             }
-            if (w == 0) break;
             bytes += w;
             remaining -= (size_t)w;
         }
@@ -281,20 +296,21 @@
 
 - (void)handleExitWithCode:(int)exitCode {
     if (!atomic_exchange_explicit(&_running, NO, memory_order_acq_rel)) return;
-    atomic_store_explicit(&_stopped, YES, memory_order_release);
+    atomic_store_explicit(&_draining, YES, memory_order_release);
+    _pid = -1;
 
     if (_exitObserver) {
         [[NSNotificationCenter defaultCenter] removeObserver:_exitObserver];
         _exitObserver = nil;
     }
     [self closeStdin];
-    [self closeReadPipesIfIdle];
 
     ISHInteractiveExitCallback cb = _exitCallback;
     _exitCallback = nil;
-    if (cb) {
-        dispatch_async(dispatch_get_main_queue(), ^{ cb(exitCode); });
-    }
+    dispatch_group_notify(_readGroup, dispatch_get_main_queue(), ^{
+        [self closeReadPipesIfIdle];
+        if (cb && !atomic_load_explicit(&self->_stopped, memory_order_acquire)) cb(exitCode);
+    });
 }
 
 - (void)closeReadPipesIfIdle {
@@ -307,35 +323,44 @@
 
 - (void)startReader:(int)fd isStdErr:(BOOL)isStdErr {
     atomic_fetch_add_explicit(&_liveReaders, 1, memory_order_relaxed);
-    dispatch_async(_readerQueue, ^{
+    dispatch_group_async(_readGroup, _readerQueue, ^{
         @try {
             char buf[8192];
             NSMutableData *pending = [NSMutableData data];
+            NSUInteger scanOffset = 0;
+            int remainingAfterExit = -1;
             struct pollfd pfd = { .fd = fd, .events = POLLIN };
 
             while (!atomic_load_explicit(&self->_stopped, memory_order_acquire)) {
-                int pr = poll(&pfd, 1, 250);
+                BOOL draining = atomic_load_explicit(&self->_draining, memory_order_acquire);
+                if (draining && remainingAfterExit < 0) {
+                    // Drain the bytes already written even when a descendant still holds the pipe open.
+                    if (ioctl(fd, FIONREAD, &remainingAfterExit) < 0) remainingAfterExit = -1;
+                }
+                if (remainingAfterExit == 0) break;
+                int pr = poll(&pfd, 1, draining ? 0 : 250);
                 if (pr < 0) { if (errno == EINTR) continue; break; }
-                if (pr == 0) continue;
+                if (pr == 0) {
+                    if (draining) break;
+                    continue;
+                }
                 if ((pfd.revents & (POLLHUP | POLLERR)) && !(pfd.revents & POLLIN)) break;
 
-                ssize_t n = read(fd, buf, sizeof(buf));
+                size_t readSize = remainingAfterExit < 0
+                    ? sizeof(buf) : MIN(sizeof(buf), (size_t)remainingAfterExit);
+                ssize_t n = read(fd, buf, readSize);
                 if (n > 0) {
+                    if (remainingAfterExit > 0) remainingAfterExit -= (int)n;
                     [pending appendBytes:buf length:(NSUInteger)n];
-                    [self flushRawLines:pending isStdErr:isStdErr];
+                    scanOffset = [self flushRawLines:pending fromOffset:scanOffset final:NO isStdErr:isStdErr];
                 } else if (n == 0) {
                     break;
-                } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                     break;
                 }
             }
-            if (pending.length > 0 && self->_lineCallback) {
-                NSString *rem = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding]
-                    ?: [[NSString alloc] initWithData:pending encoding:NSISOLatin1StringEncoding] ?: @"";
-                if (rem.length > 0) {
-                    ISHInteractiveLineCallback cb = self->_lineCallback;
-                    dispatch_async(dispatch_get_main_queue(), ^{ cb(rem, isStdErr); });
-                }
+            if (!atomic_load_explicit(&self->_stopped, memory_order_acquire)) {
+                [self flushRawLines:pending fromOffset:scanOffset final:YES isStdErr:isStdErr];
             }
         } @finally {
             int32_t left = atomic_fetch_sub_explicit(&self->_liveReaders, 1, memory_order_acq_rel) - 1;
@@ -346,21 +371,37 @@
     });
 }
 
-- (void)flushRawLines:(NSMutableData *)pending isStdErr:(BOOL)isStdErr {
-    while (pending.length > 0) {
-        const uint8_t *bytes = (const uint8_t *)pending.bytes;
-        const uint8_t *nl = memchr(bytes, '\n', pending.length);
-        if (!nl) break;
-        NSUInteger lineLen = (NSUInteger)(nl - bytes);
-        NSData *lineData = [NSData dataWithBytes:bytes length:lineLen];
-        [pending replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
-        if (_lineCallback) {
-            NSString *line = [[NSString alloc] initWithData:lineData encoding:NSUTF8StringEncoding]
-                ?: [[NSString alloc] initWithData:lineData encoding:NSISOLatin1StringEncoding] ?: @"";
-            ISHInteractiveLineCallback cb = _lineCallback;
-            dispatch_async(dispatch_get_main_queue(), ^{ cb(line, isStdErr); });
+- (NSUInteger)flushRawLines:(NSMutableData *)pending
+                 fromOffset:(NSUInteger)offset
+                      final:(BOOL)final
+                   isStdErr:(BOOL)isStdErr {
+    const uint8_t *bytes = pending.bytes;
+    NSUInteger length = pending.length;
+    NSUInteger consumed = 0;
+    ISHInteractiveLineCallback callback = _lineCallback;
+    NSMutableArray<NSString *> *lines = nil;
+
+    while (offset < length || (final && consumed < length)) {
+        const uint8_t *newline = offset < length ? memchr(bytes + offset, '\n', length - offset) : NULL;
+        if (!newline && !final) break;
+        NSUInteger end = newline ? (NSUInteger)(newline - bytes) : length;
+        if (callback) {
+            NSUInteger lineLength = end - consumed;
+            NSString *line = [[NSString alloc] initWithBytes:bytes + consumed length:lineLength encoding:NSUTF8StringEncoding]
+                ?: [[NSString alloc] initWithBytes:bytes + consumed length:lineLength encoding:NSISOLatin1StringEncoding] ?: @"";
+            if (!lines) lines = [NSMutableArray array];
+            [lines addObject:line];
         }
+        consumed = end + (newline != NULL);
+        offset = consumed;
     }
+    if (consumed > 0) [pending replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
+    if (lines.count > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (NSString *line in lines) callback(line, isStdErr);
+        });
+    }
+    return pending.length;
 }
 
 @end

@@ -98,7 +98,7 @@ struct ChatView: View {
                 .onChange(of: vm.messages.last?.blocks.last?.content.count) { _ in
                     proxy.scrollTo("__bottom__", anchor: .bottom)
                 }
-                .onChange(of: vm.pendingPermissions.count) { _ in
+                .onChange(of: vm.pendingPermissions.last?.id) { _ in
                     withAnimation { proxy.scrollTo("__bottom__", anchor: .bottom) }
                 }
                 .onAppear {

@@ -26,6 +26,7 @@ for manifest in releases/*-build*.json; do
     if [ -n "$b" ] && [ "$b" -gt "$highest" ]; then highest=$b; fi
 done
 for tag in $(git tag -l 'v*-build*' 2>/dev/null); do
+    tag=${tag%-rc}
     b=${tag##*-build}
     case "$b" in ''|*[!0-9]*) continue ;; esac
     if [ "$b" -gt "$highest" ]; then highest=$b; fi
@@ -34,7 +35,9 @@ done
 if [ -n "$requested_build" ]; then
     next_build=$requested_build
 else
-    if [ "$highest" -eq "$build" ] && [ ! -f "releases/${current}-build${build}.json" ] && ! git rev-parse -q --verify "refs/tags/v${current}-build${build}" >/dev/null 2>&1; then
+    if [ "$highest" -eq "$build" ] && [ ! -f "releases/${current}-build${build}.json" ] \
+        && ! git rev-parse -q --verify "refs/tags/v${current}-build${build}" >/dev/null 2>&1 \
+        && ! git rev-parse -q --verify "refs/tags/v${current}-build${build}-rc" >/dev/null 2>&1; then
         next_build=$build
     else
         next_build=$((highest + 1))

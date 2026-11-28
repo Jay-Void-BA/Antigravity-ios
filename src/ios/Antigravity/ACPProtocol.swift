@@ -36,6 +36,13 @@ enum JSONRPCID: Codable, Hashable, CustomStringConvertible {
         case .string(let s): return s
         }
     }
+
+    var wireValue: Any {
+        switch self {
+        case .int(let i): return i
+        case .string(let s): return s
+        }
+    }
 }
 
 /// Arbitrary JSON value for flexible ACP payloads (tool arguments, outputs, metadata).
@@ -80,8 +87,8 @@ enum JSONValue: Codable, Equatable {
 
     var intValue: Int? {
         switch self {
-        case .int(let i): return Int(i)
-        case .double(let d): return Int(d)
+        case .int(let i): return Int(exactly: i)
+        case .double(let d): return Int(exactly: d.rounded(.towardZero))
         default: return nil
         }
     }
@@ -193,7 +200,7 @@ struct ACPToolCallPayload: Equatable {
     var name: String
     var title: String
     var kind: String
-    var status: String
+    var status: String?
     var argsSummary: String
     var outputText: String
     var diffOldText: String?
@@ -206,7 +213,7 @@ struct ACPPendingPermission: Identifiable, Equatable {
     let sessionId: String
     let toolCall: ACPToolCallPayload
     let options: [ACPPermissionOption]
-    var id: String { "\(rpcId.description)-\(toolCall.toolCallId)" }
+    var id: JSONRPCID { rpcId }
 }
 
 struct ACPSessionSummary: Identifiable, Equatable {
@@ -252,5 +259,4 @@ enum ACPEvent {
     case modeUpdate(sessionId: String, modeId: String)
     case configOptionsUpdate(sessionId: String, options: [ACPConfigOption])
     case stderrLine(String)
-    case processExited(Int)
 }

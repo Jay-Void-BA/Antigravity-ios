@@ -112,14 +112,14 @@ final class ChatStore: ObservableObject {
     }
 
     func deleteSessions(_ ids: Set<String>) {
-        sessions.removeAll { ids.contains($0.id) }
-        persistSessions()
         for id in ids {
             ChatViewModelStore.shared.removeViewModel(for: id)
             activeSessionIds.remove(id)
             pendingApprovalSessionIds.remove(id)
             try? FileManager.default.removeItem(at: transcriptURL(for: id))
         }
+        sessions.removeAll { ids.contains($0.id) }
+        persistSessions()
     }
 
     // MARK: - Folders CRUD

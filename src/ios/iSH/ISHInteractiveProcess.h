@@ -17,6 +17,7 @@ typedef void (^ISHInteractiveExitCallback)(int exitCode);
 @property (nonatomic, readonly) BOOL isRunning;
 
 /// Start a long-lived guest process with open bidirectional stdin/stdout/stderr pipes.
+/// Callbacks run on the main queue in stream order, with exit delivered after buffered output.
 - (BOOL)startWithExecutable:(NSString *)executable
                   arguments:(nullable NSArray<NSString *> *)arguments
            workingDirectory:(nullable NSString *)workingDirectory

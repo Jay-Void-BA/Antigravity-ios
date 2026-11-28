@@ -52,7 +52,8 @@ final class AntigravityStreamClient {
             workingDirectory: cwd,
             environment: env,
             lineCallback: { [weak self] line, isStdErr in
-                Task { @MainActor [weak self] in
+                MainActor.assumeIsolated {
+                    guard !didFinish else { return }
                     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return }
                     if isStdErr {
@@ -123,7 +124,7 @@ final class AntigravityStreamClient {
                 }
             },
             exitCallback: { exitCode in
-                Task { @MainActor in
+                MainActor.assumeIsolated {
                     guard !didFinish else { return }
                     didFinish = true
                     if exitCode == 0 {
