@@ -6,7 +6,7 @@
 import SwiftUI
 
 struct ChatView: View {
-    @StateObject private var vm: ChatViewModel
+    @ObservedObject private var vm: ChatViewModel
     @ObservedObject private var settings = AppSettings.shared
     @ObservedObject private var manager = AntigravityManager.shared
     @ObservedObject private var acp = AntigravityACPClient.shared
@@ -20,7 +20,7 @@ struct ChatView: View {
     @State private var exportMarkdownText: String?
 
     init(sessionId: String) {
-        _vm = StateObject(wrappedValue: ChatViewModel(sessionId: sessionId))
+        _vm = ObservedObject(wrappedValue: ChatViewModelStore.shared.viewModel(for: sessionId))
     }
 
     var body: some View {
@@ -100,6 +100,13 @@ struct ChatView: View {
                 }
                 .onChange(of: vm.pendingPermissions.count) { _ in
                     withAnimation { proxy.scrollTo("__bottom__", anchor: .bottom) }
+                }
+                .onAppear {
+                    if !vm.messages.isEmpty {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("__bottom__", anchor: .bottom)
+                        }
+                    }
                 }
             }
 

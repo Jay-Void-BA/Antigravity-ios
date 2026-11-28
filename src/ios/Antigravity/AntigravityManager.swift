@@ -64,7 +64,13 @@ final class AntigravityManager: ObservableObject {
     @Published private(set) var installedAgyVersion: String = AppLocalized("Not installed")
     @Published private(set) var latestAgyManifest: AgyReleaseManifest?
     @Published private(set) var isUpdatingAgy = false
+    @Published private(set) var updateProgress: Double = 0
     @Published private(set) var updateProgressText: String = ""
+    @Published private(set) var downloadDownloadedBytes: Int64 = 0
+    @Published private(set) var downloadTotalBytes: Int64 = 0
+    @Published private(set) var downloadBytesPerSecond: Double = 0
+    @Published private(set) var downloadActiveThreads: Int = 0
+    @Published private(set) var updateErrorMessage: String?
 
     @Published private(set) var isAuthenticated = false
     @Published private(set) var authStatusLabel: String = AppLocalized("Not signed in")
@@ -75,6 +81,7 @@ final class AntigravityManager: ObservableObject {
     @Published var mountedFolders: [MountedFolderEntry] = []
 
     private var loginProcess: ISHInteractiveProcess?
+    private var updateTask: Task<Void, Never>?
     private var activeSecurityURLs: [UUID: URL] = [:]
     private let mountsStorageKey = "antigravity.mountedFolders.v1"
 
@@ -226,21 +233,94 @@ final class AntigravityManager: ObservableObject {
         return manifest
     }
 
+    var formattedDownloadMetrics: String {
+        guard downloadTotalBytes > 0 || downloadDownloadedBytes > 0 else { return "" }
+        let dl = ByteCountFormatter.string(fromByteCount: downloadDownloadedBytes, countStyle: .file)
+        let tot = downloadTotalBytes > 0
+            ? ByteCountFormatter.string(fromByteCount: downloadTotalBytes, countStyle: .file)
+            : "?"
+        var parts = ["\(dl) / \(tot)"]
+        if downloadBytesPerSecond > 1024 {
+            let spd = ByteCountFormatter.string(fromByteCount: Int64(downloadBytesPerSecond), countStyle: .file)
+            parts.append("\(spd)/s")
+        }
+        if downloadActiveThreads > 1 {
+            parts.append(AppLocalized("%d threads", Int32(downloadActiveThreads)))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    func startInstallOrUpdateAgy() {
+        guard !isUpdatingAgy else { return }
+        updateErrorMessage = nil
+        updateTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.installOrUpdateAgy()
+            } catch is CancellationError {
+                self.updateProgressText = AppLocalized("Download cancelled")
+            } catch SegmentedDownloadError.cancelled {
+                self.updateProgressText = AppLocalized("Download cancelled")
+            } catch {
+                self.updateErrorMessage = AppLocalized("Update failed: %@", error.localizedDescription)
+            }
+            self.updateTask = nil
+        }
+    }
+
+    func cancelAgyUpdate() {
+        updateTask?.cancel()
+        updateTask = nil
+    }
+
     func installOrUpdateAgy() async throws {
         guard !isUpdatingAgy else { return }
         isUpdatingAgy = true
+        updateErrorMessage = nil
+        updateProgress = 0.01
+        downloadDownloadedBytes = 0
+        downloadTotalBytes = 0
+        downloadBytesPerSecond = 0
+        downloadActiveThreads = 0
         updateProgressText = AppLocalized("Fetching latest Antigravity CLI manifest...")
-        defer { isUpdatingAgy = false }
+        defer {
+            isUpdatingAgy = false
+            downloadBytesPerSecond = 0
+            downloadActiveThreads = 0
+        }
 
         let manifest = try await checkLatestAgyVersion()
         guard let downloadURL = URL(string: manifest.url) else {
             throw NSError(domain: "AntigravityManager", code: 1, userInfo: [NSLocalizedDescriptionKey: AppLocalized("Invalid manifest URL")])
         }
 
+        updateProgress = 0.02
         updateProgressText = AppLocalized("Downloading Antigravity CLI v%@...", manifest.version)
-        let (tempFile, _) = try await URLSession.shared.download(from: downloadURL)
+
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy-\(manifest.version)-\(UUID().uuidString).tar.gz")
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
+        try await SegmentedDownloader.download(
+            from: downloadURL,
+            to: tempFile,
+            threads: SegmentedDownloader.defaultThreadCount
+        ) { snap in
+            Task { @MainActor [weak self] in
+                guard let self, self.isUpdatingAgy, self.updateProgress < 0.85 else { return }
+                self.downloadDownloadedBytes = snap.downloadedBytes
+                self.downloadTotalBytes = snap.totalBytes
+                self.downloadBytesPerSecond = snap.bytesPerSecond
+                self.downloadActiveThreads = snap.activeThreads
+                self.updateProgress = max(self.updateProgress, 0.02 + snap.fraction * 0.82)
+            }
+        }
+
+        try Task.checkCancellation()
+
+        downloadActiveThreads = 0
+        downloadBytesPerSecond = 0
+        updateProgress = 0.86
         updateProgressText = AppLocalized("Verifying SHA-512 checksum...")
         let actualHash = try await Task.detached(priority: .userInitiated) {
             try Self.computeSHA512(fileURL: tempFile)
@@ -252,6 +332,9 @@ final class AntigravityManager: ObservableObject {
             ])
         }
 
+        try Task.checkCancellation()
+
+        updateProgress = 0.92
         updateProgressText = AppLocalized("Installing into Alpine Linux...")
         let guestTarHostURL = RootfsManager.shared.hostURL(forLinuxPath: "/tmp/agy-update.tar.gz")
         let fm = FileManager.default
@@ -287,6 +370,7 @@ final class AntigravityManager: ObservableObject {
             ])
         }
 
+        updateProgress = 1.0
         installedAgyVersion = manifest.version
         updateProgressText = AppLocalized("Installed Antigravity CLI v%@", manifest.version)
         AntigravityACPClient.shared.stop()

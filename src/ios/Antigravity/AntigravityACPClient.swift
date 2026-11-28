@@ -44,8 +44,13 @@ final class AntigravityACPClient: ObservableObject {
     private var nextId: Int = 1
     private var pendingCalls: [String: CheckedContinuation<[String: JSONValue], Error>] = [:]
     private var currentCwd: String = "/root/workspace"
+    private var loadedSessionIds: Set<String> = []
 
     private init() {}
+
+    func isSessionLoaded(_ sessionId: String) -> Bool {
+        isConnected && loadedSessionIds.contains(sessionId)
+    }
 
     func ensureConnected(cwd: String? = nil) async throws {
         if isConnected, let proc = process, proc.isRunning {
@@ -116,6 +121,7 @@ final class AntigravityACPClient: ObservableObject {
         process?.terminate()
         process = nil
         isConnected = false
+        loadedSessionIds.removeAll()
         let calls = pendingCalls
         pendingCalls.removeAll()
         for (_, cont) in calls {
@@ -164,7 +170,11 @@ final class AntigravityACPClient: ObservableObject {
             "cwd": cwd,
             "mcpServers": mcpServers
         ])
-        return parseSessionCreateResult(res)
+        let parsed = parseSessionCreateResult(res)
+        if !parsed.sessionId.isEmpty {
+            loadedSessionIds.insert(parsed.sessionId)
+        }
+        return parsed
     }
 
     func loadSession(sessionId: String, cwd: String) async throws -> ACPSessionCreateResult {
@@ -174,7 +184,11 @@ final class AntigravityACPClient: ObservableObject {
             "cwd": cwd,
             "mcpServers": [] as [[String: Any]]
         ])
-        return parseSessionCreateResult(res, fallbackSessionId: sessionId)
+        let parsed = parseSessionCreateResult(res, fallbackSessionId: sessionId)
+        if !parsed.sessionId.isEmpty {
+            loadedSessionIds.insert(parsed.sessionId)
+        }
+        return parsed
     }
 
     func listRemoteSessions(cwd: String? = nil) async throws -> [ACPSessionSummary] {
@@ -489,6 +503,7 @@ final class AntigravityACPClient: ObservableObject {
         logger.warning("agy acp exited with code \(exitCode)")
         isConnected = false
         process = nil
+        loadedSessionIds.removeAll()
         let calls = pendingCalls
         pendingCalls.removeAll()
         for (_, cont) in calls {

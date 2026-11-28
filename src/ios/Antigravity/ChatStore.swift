@@ -101,6 +101,7 @@ final class ChatStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         sessions[idx].title = trimmed
         persistSessions()
+        ChatViewModelStore.shared.syncSessionTitle(for: id, title: trimmed)
     }
 
     func moveSessions(_ ids: Set<String>, toFolder folderId: String?) {
@@ -114,6 +115,9 @@ final class ChatStore: ObservableObject {
         sessions.removeAll { ids.contains($0.id) }
         persistSessions()
         for id in ids {
+            ChatViewModelStore.shared.removeViewModel(for: id)
+            activeSessionIds.remove(id)
+            pendingApprovalSessionIds.remove(id)
             try? FileManager.default.removeItem(at: transcriptURL(for: id))
         }
     }

@@ -341,3 +341,9 @@
 "iSH-ARM64 Kernel" = "iSH-ARM64 核心";
 "iSH-ARM64 kernel boot failed (%d)" = "iSH-ARM64 核心啟動失敗 (%d)";
 "stdio (Local Alpine)" = "stdio（本地 Alpine）";
+"Restoring Antigravity session..." = "正在還原 Antigravity 工作階段上下文...";
+"Download cancelled" = "已取消下載";
+"%d threads" = "%d 執行緒";
+"Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "需要登入帳號。請前往「設定 → Antigravity 帳號」使用 Google 或 Gemini API Key 登入。";
+"Antigravity process exited (code %d)." = "Antigravity 程序已退出（退出碼 %d）。";
+"Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "使用 8 執行緒並發直接從 Google 官方管道下載未修改的官方 Antigravity CLI 至本裝置並進行 SHA-512 驗證。使用需遵守 Google Antigravity 服務條款。";

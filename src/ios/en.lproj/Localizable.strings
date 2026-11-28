@@ -341,3 +341,9 @@
 "iSH-ARM64 Kernel" = "iSH-ARM64 Kernel";
 "iSH-ARM64 kernel boot failed (%d)" = "iSH-ARM64 kernel boot failed (%d)";
 "stdio (Local Alpine)" = "stdio (Local Alpine)";
+"Restoring Antigravity session..." = "Restoring Antigravity session...";
+"Download cancelled" = "Download cancelled";
+"%d threads" = "%d threads";
+"Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key.";
+"Antigravity process exited (code %d)." = "Antigravity process exited (code %d).";
+"Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service.";

@@ -77,11 +77,17 @@ struct ContentView: View {
             }
         }
         .onChange(of: scenePhase) { phase in
-            guard ISHKernel.shared.isBooted else { return }
-            if phase == .background && settings.backgroundGovernorEnabled {
-                ISHKernel.shared.beginBackgroundCPUGovernor()
+            if phase == .inactive {
+                ChatViewModelStore.shared.checkpointAllActive()
+            } else if phase == .background {
+                ChatViewModelStore.shared.checkpointAllActive()
+                if ISHKernel.shared.isBooted && settings.backgroundGovernorEnabled {
+                    ISHKernel.shared.beginBackgroundCPUGovernor()
+                }
             } else if phase == .active {
-                ISHKernel.shared.endBackgroundCPUGovernor()
+                if ISHKernel.shared.isBooted {
+                    ISHKernel.shared.endBackgroundCPUGovernor()
+                }
                 manager.refreshLocalStatus()
             }
         }
@@ -140,7 +146,38 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             List {
                 // Status / Runtime Install / Auth Banner
-                if manager.isReady && !manager.isAgyBinaryPresent {
+                if manager.isUpdatingAgy {
+                    Section {
+                        Button {
+                            activeSheet = .runtime
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(.blue)
+                                    Text(manager.updateProgressText)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(Int(manager.updateProgress * 100))%")
+                                        .font(.caption.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(.blue)
+                                }
+                                ProgressView(value: manager.updateProgress, total: 1.0)
+                                    .progressViewStyle(.linear)
+                                    .tint(.blue)
+                                if !manager.formattedDownloadMetrics.isEmpty {
+                                    Text(manager.formattedDownloadMetrics)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } else if manager.isReady && !manager.isAgyBinaryPresent {
                     Section {
                         Button {
                             activeSheet = .runtime

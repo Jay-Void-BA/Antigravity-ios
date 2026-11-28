@@ -341,3 +341,9 @@
 "iSH-ARM64 Kernel" = "iSH-ARM64 커널";
 "iSH-ARM64 kernel boot failed (%d)" = "iSH-ARM64 커널 부팅 실패 (%d)";
 "stdio (Local Alpine)" = "stdio (로컬 Alpine)";
+"Restoring Antigravity session..." = "Antigravity 세션 컨텍스트 복원 중...";
+"Download cancelled" = "다운로드가 취소되었습니다";
+"%d threads" = "%d 스레드";
+"Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "로그인이 필요합니다. '설정 → Antigravity 계정'에서 Google 또는 Gemini API 키로 로그인하세요.";
+"Antigravity process exited (code %d)." = "Antigravity 프로세스가 종료되었습니다 (코드 %d).";
+"Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "8개 병렬 연결을 통해 수정되지 않은 공식 Google Antigravity CLI를 기기로 직접 다운로드하고 SHA-512로 검증합니다. 사용 시 Google Antigravity 서비스 약관이 적용됩니다.";

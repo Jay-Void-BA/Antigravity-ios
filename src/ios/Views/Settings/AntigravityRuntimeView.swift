@@ -1,6 +1,6 @@
 //
 //  AntigravityRuntimeView.swift
-//  Antigravity for iOS — Manage local `agy` CLI installation/updates, transport, and workspace
+//  Antigravity for iOS — Manage local `agy` CLI multi-threaded installation/updates, transport, and workspace
 //
 
 import SwiftUI
@@ -42,30 +42,57 @@ struct AntigravityRuntimeView: View {
                 }
                 .disabled(isChecking || manager.isUpdatingAgy)
 
-                Button {
-                    Task {
-                        do {
-                            try await manager.installOrUpdateAgy()
-                            statusMessage = manager.updateProgressText
-                        } catch {
-                            statusMessage = AppLocalized("Update failed: %@", error.localizedDescription)
+                if manager.isUpdatingAgy {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(manager.updateProgressText)
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(Int(manager.updateProgress * 100))%")
+                                .font(.caption.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.blue)
+                        }
+
+                        ProgressView(value: manager.updateProgress, total: 1.0)
+                            .progressViewStyle(.linear)
+                            .tint(.blue)
+
+                        HStack {
+                            if !manager.formattedDownloadMetrics.isEmpty {
+                                Text(manager.formattedDownloadMetrics)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Cancel", role: .destructive) {
+                                manager.cancelAgyUpdate()
+                            }
+                            .font(.caption.weight(.medium))
+                            .buttonStyle(.borderless)
                         }
                     }
-                } label: {
-                    HStack {
-                        Text(manager.isAgyBinaryPresent
-                             ? AppLocalized("Download & Update Antigravity CLI")
-                             : AppLocalized("Download & Install Antigravity CLI"))
-                        Spacer()
-                        if manager.isUpdatingAgy { ProgressView().controlSize(.small) }
+                    .padding(.vertical, 4)
+                } else {
+                    Button {
+                        statusMessage = nil
+                        manager.startInstallOrUpdateAgy()
+                    } label: {
+                        HStack {
+                            Text(manager.isAgyBinaryPresent
+                                 ? AppLocalized("Download & Update Antigravity CLI")
+                                 : AppLocalized("Download & Install Antigravity CLI"))
+                            Spacer()
+                            Image(systemName: "arrow.down.circle")
+                                .foregroundStyle(.blue)
+                        }
                     }
                 }
-                .disabled(manager.isUpdatingAgy)
 
-                if manager.isUpdatingAgy && !manager.updateProgressText.isEmpty {
-                    Text(manager.updateProgressText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if let err = manager.updateErrorMessage {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                } else if !manager.isUpdatingAgy && !manager.updateProgressText.isEmpty {
+                    Text(manager.updateProgressText).font(.caption).foregroundStyle(.green)
                 }
 
                 if let status = statusMessage {
@@ -79,7 +106,7 @@ struct AntigravityRuntimeView: View {
             } header: {
                 Text("Antigravity CLI (linux_arm64_musl)")
             } footer: {
-                Text("Downloads the unmodified official Google Antigravity CLI directly onto your device with SHA-512 verification. Use is subject to Google Antigravity Terms of Service.")
+                Text("Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service.")
             }
 
             Section {
