@@ -130,7 +130,7 @@ final class AntigravityStreamClient {
                         onComplete(.success(ACPPromptResult(stopReason: "end_turn", usage: nil)))
                     } else {
                         let msg = stderrLines.isEmpty ? "agy exited with code \(exitCode)" : stderrLines.joined(separator: "\n")
-                        onComplete(.failure(ACPError.rpcError(code: exitCode, message: msg)))
+                        onComplete(.failure(ACPError.rpcError(code: Int(exitCode), message: msg)))
                     }
                 }
             }

@@ -95,7 +95,7 @@ final class AntigravityACPClient: ObservableObject {
             },
             exitCallback: { [weak self] exitCode in
                 Task { @MainActor [weak self] in
-                    self?.handleProcessExit(exitCode)
+                    self?.handleProcessExit(Int(exitCode))
                 }
             }
         )
