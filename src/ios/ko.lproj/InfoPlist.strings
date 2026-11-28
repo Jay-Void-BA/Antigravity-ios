@@ -1,0 +1,6 @@
+/* Antigravity for iOS — ko InfoPlist.strings */
+
+"NSLocalNetworkUsageDescription" = "Antigravity는 로컬 에이전트 엔진 및 OAuth 로그인 콜백을 위해 로컬 네트워크 접근 권한을 사용합니다.";
+"NSMicrophoneUsageDescription" = "Antigravity는 음성 입력을 통한 프롬프트 작성을 위해 마이크를 사용합니다.";
+"NSPhotoLibraryUsageDescription" = "Antigravity는 대화에 이미지를 첨부하기 위해 사진 보관함 접근 권한을 사용합니다.";
+"NSSpeechRecognitionUsageDescription" = "Antigravity는 음성을 텍스트로 변환하기 위해 음성 인식을 사용합니다.";

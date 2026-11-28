@@ -1,9 +1,10 @@
 //
 //  AppearanceSettingsView.swift
-//  Antigravity for iOS — Theme, accent color, font scale, language, FAB side, background & alerts
+//  Antigravity for iOS — Theme, accent color, font scale, live i18n language picker, FAB side, background & alerts
 //
 
 import SwiftUI
+import UIKit
 
 struct AppearanceSettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
@@ -18,10 +19,13 @@ struct AppearanceSettingsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Picker("Language", selection: $settings.appLanguage) {
-                    Text("System").tag("system")
-                    Text("English").tag("en")
-                    Text("简体中文").tag("zh-Hans")
+                Picker("Language", selection: Binding(
+                    get: { settings.selectedLanguage },
+                    set: { settings.selectedLanguage = $0 }
+                )) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.nativeTitle).tag(lang)
+                    }
                 }
             }
 
@@ -43,6 +47,7 @@ struct AppearanceSettingsView: View {
                                 }
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(choice.title)
                     }
                 }
                 .padding(.vertical, 4)

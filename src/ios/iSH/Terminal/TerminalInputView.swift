@@ -1,6 +1,7 @@
 //
 //  TerminalInputView.swift
-//  MinisApp
+//  Antigravity for iOS — adapted from OpenMinis/OpenMinis (GNU GPL v3.0)
+//  Modified 2026-11-28 by Jay-Void-BA for Antigravity for iOS.
 //
 //  UIViewRepresentable keyboard input capture using UITextInput.
 //  Supports CJK (Chinese/Japanese/Korean) input methods by handling

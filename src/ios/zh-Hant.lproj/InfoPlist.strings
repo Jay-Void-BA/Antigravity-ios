@@ -1,0 +1,6 @@
+/* Antigravity for iOS — zh-Hant InfoPlist.strings */
+
+"NSLocalNetworkUsageDescription" = "Antigravity 需要本地迴路與區域網路權限，用於執行本地智慧體引擎及接收 OAuth 登入回呼。";
+"NSMicrophoneUsageDescription" = "Antigravity 需要麥克風權限以支援語音轉文字輸入。";
+"NSPhotoLibraryUsageDescription" = "Antigravity 需要照片圖庫權限以便您在對話中附加圖片。";
+"NSSpeechRecognitionUsageDescription" = "Antigravity 需要語音辨識權限以將語音轉為提示詞文字。";

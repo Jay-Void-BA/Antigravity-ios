@@ -62,15 +62,18 @@ Prebuilt unsigned `.ipa` binaries are published automatically on the **[Releases
 
 1. Download `Antigravity-<version>-<build>-unsigned.ipa` from [Releases](https://github.com/Jay-Void-BA/Antigravity-ios/releases).
 2. Sideload and sign with your own Apple ID using **SideStore**, **AltStore**, or **Sideloadly** (or install directly via **TrollStore**).
-3. Launch **Antigravity** — first startup extracts the bundled Alpine Linux aarch64 + `agy` rootfs locally (~20–40 s).
-4. Open **Settings → Antigravity Account** to authenticate with Google OAuth or a Gemini API Key.
+3. Launch **Antigravity** — first startup extracts the bundled open-source Alpine Linux `aarch64` rootfs locally (~10 s).
+4. Tap **Install Official Antigravity CLI** (or open **Settings → Antigravity Runtime**) to download the latest official `agy` binary directly from Google with SHA-512 verification.
+5. Open **Settings → Antigravity Account** to authenticate with Google OAuth or a Gemini API Key.
+
+> Public releases intentionally ship **only open-source components** (`BUNDLE_AGY=0`) and do not redistribute Google's proprietary `agy` binary. For private personal builds, you may optionally run `BUNDLE_AGY=1 ./deps/prepare_alpine_rootfs.sh`.
 
 ---
 
 ## Building via CI/CD or macOS (Apple Silicon)
 
 GitHub Actions workflows are included out of the box:
-- **`.github/workflows/ci.yml`**: Builds `deps/ish` static libraries, constructs the Alpine 3.21 + `agy` rootfs, runs native guest smoke tests (`agy --version` and `agy acp` `initialize` handshake inside `ish-arm64`), generates the Xcode project with XcodeGen, and verifies an unsigned iOS archive.
+- **`.github/workflows/ci.yml`**: Builds `deps/ish` static libraries, constructs the open-source Alpine 3.21 rootfs, runs native guest smoke tests (`agy --version` and `agy acp` `initialize` handshake inside `ish-arm64` on a temporary CI-only copy), generates the Xcode project with XcodeGen, and verifies an unsigned iOS archive.
 - **`.github/workflows/release.yml`**: Manual release workflow that packages `Antigravity-<version>-<build>-unsigned.ipa`, computes `.sha256`, writes `releases/<version>-build<build>.json`, tags `v<version>-build<build>`, and publishes a GitHub Release.
 
 To build locally on an Apple Silicon Mac:
@@ -87,13 +90,26 @@ open Antigravity.xcodeproj
 
 ---
 
-## License & Acknowledgments
+## Internationalization (i18n)
 
-This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+Antigravity for iOS supports instant in-app language switching (no restart required) as well as automatic system locale detection across:
+- **English** (`en`)
+- **简体中文** (`zh-Hans`)
+- **繁體中文** (`zh-Hant`)
+- **日本語** (`ja`)
+- **한국어** (`ko`)
 
-- **[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)** (GPL-3.0) — ARM64 Linux user-mode emulation engine for iOS.
+Switch anytime in **Settings → Appearance → Language**.
+
+---
+
+## License, Compliance & Acknowledgments
+
+This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [LICENSE](LICENSE), [LICENSE.IOS](LICENSE.IOS), and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+- **[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)** (GPL-3.0 + `LICENSE.IOS`) — ARM64 Linux user-mode emulation engine for iOS.
 - **[OpenMinis/OpenMinis](https://github.com/OpenMinis/OpenMinis)** (GPL-3.0) — UI architecture inspiration, terminal renderer, and iSH iOS bridge design.
-- **[Alpine Linux](https://alpinelinux.org/)** — Lightweight musl-based `aarch64` Linux distribution.
-- **Google Antigravity CLI (`agy`)** — Official `linux_arm64_musl` CLI binary downloaded and verified via SHA-512 during build or on-device updates.
+- **[Alpine Linux](https://alpinelinux.org/)** — Lightweight musl-based `aarch64` Linux distribution (bundled as an aggregate guest rootfs; package versions recorded in `alpine-packages.txt`).
+- **Google Antigravity CLI (`agy`)** — Proprietary software governed by [Google Antigravity Terms of Service](https://antigravity.google/terms); **not redistributed** in public builds and fetched on-device directly from Google's official channel with SHA-512 verification.
 
-Maintained by **Jay-Void-BA**.
+> **Disclaimer**: This is an independent open-source project maintained by **Jay-Void-BA** and is not affiliated with or endorsed by Google LLC. Antigravity and Gemini are trademarks of Google LLC.

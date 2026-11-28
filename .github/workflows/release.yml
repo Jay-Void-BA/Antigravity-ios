@@ -212,20 +212,23 @@ jobs:
           cat > build/release-notes.md <<EOF
           ## Antigravity for iOS ${V} (build ${B})
 
-          On-device **Antigravity CLI (\`agy\` v${agy_ver})** running locally inside an embedded **Alpine Linux 3.21 aarch64** environment powered by [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), with a native SwiftUI interface inspired by [OpenMinis](https://github.com/OpenMinis/OpenMinis).
+          On-device **Antigravity CLI (\`agy\`)** client running locally inside an embedded **Alpine Linux 3.21 aarch64** environment powered by [OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64), with a native SwiftUI interface inspired by [OpenMinis](https://github.com/OpenMinis/OpenMinis) and full multi-language UI (English, 简体中文, 繁體中文, 日本語, 한국어).
 
-          > **Unsigned IPA**: Re-sign with your own Apple ID using **SideStore**, **AltStore**, **Sideloadly**, or install directly with **TrollStore**.
+          > **Unsigned IPA (GPL-3.0)**: Re-sign with your own Apple ID using **SideStore**, **AltStore**, **Sideloadly**, or install directly with **TrollStore**.
+          > **License Cleanliness**: Public release IPAs ship only open-source components (iOS App + iSH-ARM64 + Alpine Linux 3.21). Google's proprietary \`agy\` binary is **not** bundled; the app downloads the official \`linux_arm64_musl\` binary directly from Google onto your device with SHA-512 verification on first launch.
 
           ### Installation
           1. Download \`Antigravity-${V}-${B}-unsigned.ipa\`.
           2. Install via **SideStore**, **AltStore**, **Sideloadly**, or **TrollStore**.
-          3. Launch **Antigravity** — first boot extracts the bundled Alpine Linux aarch64 + \`agy\` rootfs locally on your device.
-          4. Open **Settings → Antigravity Account** to sign in with Google OAuth or enter a Gemini API Key.
+          3. Launch **Antigravity** — first boot extracts the bundled Alpine Linux aarch64 rootfs (~10 s).
+          4. Tap **Install Official Antigravity CLI** (or Settings → Antigravity Runtime) to fetch the latest official \`agy\` binary directly from Google with SHA-512 verification.
+          5. Open **Settings → Antigravity Account** to sign in with Google OAuth or enter a Gemini API Key.
 
           ### Build Details
           - **Version**: \`${V}\` (build \`${B}\`)
-          - **Antigravity CLI**: \`v${agy_ver}\` (\`linux_arm64_musl\`, SHA-512 verified)
+          - **Antigravity CLI**: \`${agy_ver}\` (CI-verified against latest official \`linux_arm64_musl\` inside \`iSH-ARM64\`)
           - **Guest OS**: Alpine Linux 3.21 (\`aarch64\`) on \`OpenMinis/ish-arm64\`
+          - **License**: GNU GPL v3.0 (see \`LICENSE\`, \`LICENSE.IOS\`, and \`THIRD_PARTY_LICENSES.md\`)
           - **IPA**: \`Antigravity-${V}-${B}-unsigned.ipa\` (${size})
           - **SHA-256**: \`${sha}\`
           - **Toolchain**: ${xcode}

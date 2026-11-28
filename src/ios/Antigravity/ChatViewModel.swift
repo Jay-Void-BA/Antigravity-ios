@@ -188,10 +188,15 @@ final class ChatViewModel: ObservableObject {
     // MARK: - ACP Execution
 
     private func ensureACPSession() async throws -> String {
+        guard AntigravityManager.shared.isAgyBinaryPresent else {
+            throw NSError(domain: "Antigravity", code: 404, userInfo: [
+                NSLocalizedDescriptionKey: AppLocalized("Antigravity CLI is not installed yet. Open Settings → Antigravity Runtime to download the official binary.")
+            ])
+        }
         let client = AntigravityACPClient.shared
         if !client.isConnected {
             isConnecting = true
-            statusMessage = "Starting local Antigravity engine..."
+            statusMessage = AppLocalized("Starting local Antigravity engine...")
             defer { isConnecting = false; statusMessage = nil }
             try await client.ensureConnected(cwd: session.workspacePath)
         }
@@ -201,7 +206,7 @@ final class ChatViewModel: ObservableObject {
         }
 
         isConnecting = true
-        statusMessage = "Creating Antigravity session..."
+        statusMessage = AppLocalized("Creating Antigravity session...")
         defer { isConnecting = false; statusMessage = nil }
 
         let created = try await client.createSession(cwd: session.workspacePath)
@@ -523,38 +528,38 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Defaults (Latest Antigravity 2026 Models & Modes)
 
-    static let defaultModelChoices: [ACPConfigChoice] = [
-        .init(value: "gemini-4-neon", name: "Gemini 4 Neon", description: "Frontier reasoning model"),
-        .init(value: "gemini-4-carbon", name: "Gemini 4 Carbon", description: "Balanced reasoning model"),
-        .init(value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Fast everyday coding model"),
-        .init(value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", description: "Planner + fast executor"),
-        .init(value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", description: "Carbon planner + executor"),
-        .init(value: "claude-opus-5-5", name: "Claude Opus 5.5", description: "Anthropic frontier model"),
-        .init(value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: "Anthropic balanced model"),
-    ]
+    static var defaultModelChoices: [ACPConfigChoice] { [
+        .init(value: "gemini-4-neon", name: "Gemini 4 Neon", description: AppLocalized("Frontier reasoning model")),
+        .init(value: "gemini-4-carbon", name: "Gemini 4 Carbon", description: AppLocalized("Balanced reasoning model")),
+        .init(value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: AppLocalized("Fast everyday coding model")),
+        .init(value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", description: AppLocalized("Planner + fast executor")),
+        .init(value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", description: AppLocalized("Carbon planner + executor")),
+        .init(value: "claude-opus-5-5", name: "Claude Opus 5.5", description: AppLocalized("Anthropic frontier model")),
+        .init(value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", description: AppLocalized("Anthropic balanced model")),
+    ] }
 
-    static let defaultThoughtChoices: [ACPConfigChoice] = [
-        .init(value: "low", name: "Low", description: nil),
-        .init(value: "medium", name: "Medium", description: nil),
-        .init(value: "high", name: "High", description: nil),
-        .init(value: "xhigh", name: "Extra", description: nil),
-    ]
+    static var defaultThoughtChoices: [ACPConfigChoice] { [
+        .init(value: "low", name: AppLocalized("Low"), description: nil),
+        .init(value: "medium", name: AppLocalized("Medium"), description: nil),
+        .init(value: "high", name: AppLocalized("High"), description: nil),
+        .init(value: "xhigh", name: AppLocalized("Extra"), description: nil),
+    ] }
 
-    static let defaultModes: [ACPModeInfo] = [
-        .init(id: "default", name: "Default", description: "Ask before edits and commands."),
-        .init(id: "accept-edits", name: "Accept edits", description: "Approve file edits automatically."),
-        .init(id: "auto", name: "Auto", description: "Approve edits and safe commands automatically."),
-        .init(id: "plan", name: "Plan", description: "Plan carefully before executing."),
-    ]
+    static var defaultModes: [ACPModeInfo] { [
+        .init(id: "default", name: AppLocalized("Default"), description: AppLocalized("Ask before edits and commands.")),
+        .init(id: "accept-edits", name: AppLocalized("Accept edits"), description: AppLocalized("Approve file edits automatically.")),
+        .init(id: "auto", name: AppLocalized("Auto"), description: AppLocalized("Approve edits and safe commands automatically.")),
+        .init(id: "plan", name: AppLocalized("Plan"), description: AppLocalized("Plan carefully before executing.")),
+    ] }
 
-    static let defaultSlashCommands: [ACPSlashCommand] = [
-        .init(name: "goal", description: "Run autonomously until the goal is complete"),
-        .init(name: "plan", description: "Plan carefully before executing"),
-        .init(name: "boost", description: "Deep multi-agent reasoning loop"),
-        .init(name: "swarm", description: "Coordinate parallel worker agents"),
-        .init(name: "compact", description: "Summarize conversation to free context"),
-        .init(name: "grill-me", description: "Interactive design alignment interview"),
-        .init(name: "learn", description: "Save corrections as reusable skills or rules"),
-        .init(name: "clear", description: "Clear conversation transcript"),
-    ]
+    static var defaultSlashCommands: [ACPSlashCommand] { [
+        .init(name: "goal", description: AppLocalized("Run autonomously until the goal is complete")),
+        .init(name: "plan", description: AppLocalized("Plan carefully before executing")),
+        .init(name: "boost", description: AppLocalized("Deep multi-agent reasoning loop")),
+        .init(name: "swarm", description: AppLocalized("Coordinate parallel worker agents")),
+        .init(name: "compact", description: AppLocalized("Summarize conversation to free context")),
+        .init(name: "grill-me", description: AppLocalized("Interactive design alignment interview")),
+        .init(name: "learn", description: AppLocalized("Save corrections as reusable skills or rules")),
+        .init(name: "clear", description: AppLocalized("Clear conversation transcript")),
+    ] }
 }

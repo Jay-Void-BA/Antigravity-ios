@@ -10,6 +10,7 @@ enum ActiveSheet: String, Identifiable {
     case rootfs
     case files
     case auth
+    case runtime
     var id: String { rawValue }
 }
 
@@ -102,6 +103,8 @@ struct ContentView: View {
                 NavigationStack { FileBrowserView(rootPath: RootfsManager.shared.dataPath, rootLabel: "/") }
             case .auth:
                 NavigationStack { AuthSettingsView() }
+            case .runtime:
+                NavigationStack { AntigravityRuntimeView() }
             }
         }
         .fullScreenCover(isPresented: $showTerminal) {
@@ -136,8 +139,35 @@ struct ContentView: View {
     private func sidebarContent(isSplit: Bool) -> some View {
         ZStack(alignment: .bottom) {
             List {
-                // Status / Auth Banner
-                if manager.isReady && !manager.isAuthenticated {
+                // Status / Runtime Install / Auth Banner
+                if manager.isReady && !manager.isAgyBinaryPresent {
+                    Section {
+                        Button {
+                            activeSheet = .runtime
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(.blue, in: Circle())
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Install Official Antigravity CLI")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    Text("Download directly from Google with SHA-512 verification")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                } else if manager.isReady && !manager.isAuthenticated {
                     Section {
                         Button {
                             activeSheet = .auth
@@ -183,13 +213,13 @@ struct ContentView: View {
                 // Quick Environment Pill Row (OpenMinis-style)
                 Section {
                     HStack(spacing: 10) {
-                        quickTile(title: "Terminal", subtitle: "Alpine aarch64", icon: "terminal.fill", color: .green) {
+                        quickTile(title: AppLocalized("Terminal"), subtitle: "Alpine aarch64", icon: "terminal.fill", color: .green) {
                             showTerminal = true
                         }
-                        quickTile(title: "Files", subtitle: "/root/workspace", icon: "folder.fill", color: .blue) {
+                        quickTile(title: AppLocalized("Files"), subtitle: "/root/workspace", icon: "folder.fill", color: .blue) {
                             activeSheet = .files
                         }
-                        quickTile(title: "Rootfs", subtitle: "agy \(manager.installedAgyVersion)", icon: "shippingbox.fill", color: .orange) {
+                        quickTile(title: AppLocalized("Rootfs"), subtitle: "agy \(manager.installedAgyVersion)", icon: "shippingbox.fill", color: .orange) {
                             activeSheet = .rootfs
                         }
                     }
@@ -473,10 +503,10 @@ struct ContentView: View {
             else { older.append(s) }
         }
         var out: [(String, [ChatSession])] = []
-        if !today.isEmpty { out.append(("Today", today)) }
-        if !yesterday.isEmpty { out.append(("Yesterday", yesterday)) }
-        if !week.isEmpty { out.append(("Previous 7 Days", week)) }
-        if !older.isEmpty { out.append(("Older", older)) }
+        if !today.isEmpty { out.append((AppLocalized("Today"), today)) }
+        if !yesterday.isEmpty { out.append((AppLocalized("Yesterday"), yesterday)) }
+        if !week.isEmpty { out.append((AppLocalized("Previous 7 Days"), week)) }
+        if !older.isEmpty { out.append((AppLocalized("Older"), older)) }
         return out
     }
 }

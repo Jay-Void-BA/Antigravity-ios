@@ -1,0 +1,6 @@
+/* Antigravity for iOS — ja InfoPlist.strings */
+
+"NSLocalNetworkUsageDescription" = "Antigravity はローカルエージェントエンジンおよび OAuth サインインコールバックのためにローカルネットワークを使用します。";
+"NSMicrophoneUsageDescription" = "Antigravity は音声入力によるプロンプト作成のためにマイクを使用します。";
+"NSPhotoLibraryUsageDescription" = "Antigravity は会話に画像を添付するために写真ライブラリへのアクセスを使用します。";
+"NSSpeechRecognitionUsageDescription" = "Antigravity は音声をテキストに変換するために音声認識を使用します。";

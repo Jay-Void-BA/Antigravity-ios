@@ -58,16 +58,16 @@ final class AntigravityManager: ObservableObject {
     @Published private(set) var isBooting = false
     @Published private(set) var isReady = false
     @Published private(set) var bootProgress: Double = 0
-    @Published private(set) var bootMessage: String = "Preparing Alpine Linux..."
+    @Published private(set) var bootMessage: String = AppLocalized("Preparing Alpine Linux...")
     @Published private(set) var bootError: String?
 
-    @Published private(set) var installedAgyVersion: String = "Not installed"
+    @Published private(set) var installedAgyVersion: String = AppLocalized("Not installed")
     @Published private(set) var latestAgyManifest: AgyReleaseManifest?
     @Published private(set) var isUpdatingAgy = false
     @Published private(set) var updateProgressText: String = ""
 
     @Published private(set) var isAuthenticated = false
-    @Published private(set) var authStatusLabel: String = "Not signed in"
+    @Published private(set) var authStatusLabel: String = AppLocalized("Not signed in")
     @Published var authMode: AuthMode = .googleOAuth
     @Published var isLoginInProgress = false
     @Published var loginPromptMessage: String?
@@ -118,7 +118,7 @@ final class AntigravityManager: ObservableObject {
         isBooting = true
         bootError = nil
         bootProgress = 0.05
-        bootMessage = "Checking Alpine Linux rootfs..."
+        bootMessage = AppLocalized("Checking Alpine Linux rootfs...")
         defer { isBooting = false }
 
         do {
@@ -132,7 +132,7 @@ final class AntigravityManager: ObservableObject {
             }.value
 
             bootProgress = 0.78
-            bootMessage = "Booting iSH-ARM64 kernel..."
+            bootMessage = AppLocalized("Booting iSH-ARM64 kernel...")
 
             ISHKernel.shared.customResolvConfProvider = {
                 ContainerDnsSettings.customResolvConf()
@@ -146,24 +146,24 @@ final class AntigravityManager: ObservableObject {
                 }.value
                 guard err >= 0 else {
                     throw NSError(domain: "ISHKernel", code: Int(err), userInfo: [
-                        NSLocalizedDescriptionKey: "iSH-ARM64 kernel boot failed (\(err))"
+                        NSLocalizedDescriptionKey: AppLocalized("iSH-ARM64 kernel boot failed (%d)", err)
                     ])
                 }
             }
 
             bootProgress = 0.88
-            bootMessage = "Applying system overlays & mounts..."
+            bootMessage = AppLocalized("Applying system overlays & mounts...")
             RootfsManager.shared.applyDefaultMountOverlay()
             NetworkMonitor.shared.start()
             OpenURLBroker.shared.startWatchingGuestBridgeFile()
             reapplyMountedFolders()
 
             bootProgress = 0.95
-            bootMessage = "Checking Antigravity CLI..."
+            bootMessage = AppLocalized("Checking Antigravity CLI...")
             refreshLocalStatus()
 
             bootProgress = 1.0
-            bootMessage = "Ready"
+            bootMessage = AppLocalized("Ready")
             isReady = true
             logger.info("Environment ready. agy=\(installedAgyVersion) auth=\(authStatusLabel)")
         } catch {
@@ -178,9 +178,9 @@ final class AntigravityManager: ObservableObject {
         if let v = try? String(contentsOf: verFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
             installedAgyVersion = v
         } else if isAgyBinaryPresent {
-            installedAgyVersion = "Installed"
+            installedAgyVersion = AppLocalized("Installed")
         } else {
-            installedAgyVersion = "Not installed"
+            installedAgyVersion = AppLocalized("Not installed")
         }
 
         // Check settings.json for Gemini API key mode vs Google OAuth token
@@ -192,18 +192,18 @@ final class AntigravityManager: ObservableObject {
         if provider == "gemini" && hasApiKey {
             authMode = .geminiAPIKey
             isAuthenticated = true
-            authStatusLabel = "Gemini API Key"
+            authStatusLabel = AppLocalized("Gemini API Key")
         } else if hasOAuth {
             authMode = .googleOAuth
             isAuthenticated = true
-            authStatusLabel = "Google Account (OAuth)"
+            authStatusLabel = AppLocalized("Google Account (OAuth)")
         } else if hasApiKey {
             authMode = .geminiAPIKey
             isAuthenticated = false
-            authStatusLabel = "API Key set (enable Gemini provider)"
+            authStatusLabel = AppLocalized("API Key set (enable Gemini provider)")
         } else {
             isAuthenticated = false
-            authStatusLabel = "Not signed in"
+            authStatusLabel = AppLocalized("Not signed in")
         }
     }
 
@@ -229,30 +229,30 @@ final class AntigravityManager: ObservableObject {
     func installOrUpdateAgy() async throws {
         guard !isUpdatingAgy else { return }
         isUpdatingAgy = true
-        updateProgressText = "Fetching latest Antigravity CLI manifest..."
+        updateProgressText = AppLocalized("Fetching latest Antigravity CLI manifest...")
         defer { isUpdatingAgy = false }
 
         let manifest = try await checkLatestAgyVersion()
         guard let downloadURL = URL(string: manifest.url) else {
-            throw NSError(domain: "AntigravityManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid manifest URL"])
+            throw NSError(domain: "AntigravityManager", code: 1, userInfo: [NSLocalizedDescriptionKey: AppLocalized("Invalid manifest URL")])
         }
 
-        updateProgressText = "Downloading Antigravity CLI v\(manifest.version)..."
+        updateProgressText = AppLocalized("Downloading Antigravity CLI v%@...", manifest.version)
         let (tempFile, _) = try await URLSession.shared.download(from: downloadURL)
         defer { try? FileManager.default.removeItem(at: tempFile) }
 
-        updateProgressText = "Verifying SHA-512 checksum..."
+        updateProgressText = AppLocalized("Verifying SHA-512 checksum...")
         let actualHash = try await Task.detached(priority: .userInitiated) {
             try Self.computeSHA512(fileURL: tempFile)
         }.value
 
         guard actualHash.lowercased() == manifest.sha512.lowercased() else {
             throw NSError(domain: "AntigravityManager", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "SHA-512 checksum mismatch! Expected \(manifest.sha512.prefix(16))..., got \(actualHash.prefix(16))..."
+                NSLocalizedDescriptionKey: AppLocalized("SHA-512 checksum mismatch")
             ])
         }
 
-        updateProgressText = "Installing into Alpine Linux..."
+        updateProgressText = AppLocalized("Installing into Alpine Linux...")
         let guestTarHostURL = RootfsManager.shared.hostURL(forLinuxPath: "/tmp/agy-update.tar.gz")
         let fm = FileManager.default
         if fm.fileExists(atPath: guestTarHostURL.path) { try? fm.removeItem(at: guestTarHostURL) }
@@ -288,7 +288,7 @@ final class AntigravityManager: ObservableObject {
         }
 
         installedAgyVersion = manifest.version
-        updateProgressText = "Installed Antigravity CLI v\(manifest.version)"
+        updateProgressText = AppLocalized("Installed Antigravity CLI v%@", manifest.version)
         AntigravityACPClient.shared.stop()
         refreshLocalStatus()
     }

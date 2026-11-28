@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 enum AppAccentChoice: String, CaseIterable, Identifiable {
     case indigo, blue, purple, teal, green, orange, monochrome
@@ -11,13 +12,13 @@ enum AppAccentChoice: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .indigo: return "Indigo"
-        case .blue: return "Blue"
-        case .purple: return "Purple"
-        case .teal: return "Teal"
-        case .green: return "Green"
-        case .orange: return "Orange"
-        case .monochrome: return "Monochrome"
+        case .indigo: return AppLocalized("Indigo")
+        case .blue: return AppLocalized("Blue")
+        case .purple: return AppLocalized("Purple")
+        case .teal: return AppLocalized("Teal")
+        case .green: return AppLocalized("Green")
+        case .orange: return AppLocalized("Orange")
+        case .monochrome: return AppLocalized("Monochrome")
         }
     }
 
@@ -41,17 +42,17 @@ enum EngineTransportMode: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .acp: return "ACP Protocol (Recommended)"
-        case .streamJSON: return "Headless Stream-JSON"
+        case .acp: return AppLocalized("ACP Protocol (Recommended)")
+        case .streamJSON: return AppLocalized("Headless Stream-JSON")
         }
     }
 
     var description: String {
         switch self {
         case .acp:
-            return "Runs `agy acp` JSON-RPC server inside iSH-ARM64 with interactive Allow/Deny approvals, live models, thoughts, and image attachments."
+            return AppLocalized("Runs `agy acp` JSON-RPC server inside iSH-ARM64 with interactive Allow/Deny approvals, live models, thoughts, and image attachments.")
         case .streamJSON:
-            return "Runs `agy --input-format stream-json --output-format stream-json` NDJSON pipeline inside iSH-ARM64."
+            return AppLocalized("Runs `agy --input-format stream-json --output-format stream-json` NDJSON pipeline inside iSH-ARM64.")
         }
     }
 }
@@ -60,7 +61,7 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
     @AppStorage("appearanceMode") var appearanceMode: Int = 0 // 0=System, 1=Light, 2=Dark
-    @AppStorage("appLanguage") var appLanguage: String = "system"
+    @AppStorage("appLanguage") var appLanguage: String = AppLanguage.system.rawValue
     @AppStorage("accentChoice") var accentChoiceRaw: String = AppAccentChoice.indigo.rawValue
     @AppStorage("fontScale") var fontScale: Double = 1.0
     @AppStorage("fabOnLeft") var fabOnLeft: Bool = false
@@ -70,6 +71,26 @@ final class AppSettings: ObservableObject {
     @AppStorage("notifyOnCompletion") var notifyOnCompletion: Bool = true
     @AppStorage("notifyOnPermission") var notifyOnPermission: Bool = true
     @AppStorage("autoSkipPermissions") var autoSkipPermissions: Bool = false
+
+    @Published private(set) var languageRevision: Int = 0
+
+    var selectedLanguage: AppLanguage {
+        get { AppLanguage(rawValue: appLanguage) ?? .system }
+        set {
+            appLanguage = newValue.rawValue
+            applyLanguage()
+        }
+    }
+
+    var resolvedLocale: Locale {
+        selectedLanguage.locale
+    }
+
+    func applyLanguage() {
+        Bundle.setLanguage(selectedLanguage.lprojCode)
+        languageRevision &+= 1
+        objectWillChange.send()
+    }
 
     var accentChoice: AppAccentChoice {
         get { AppAccentChoice(rawValue: accentChoiceRaw) ?? .indigo }

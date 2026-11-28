@@ -232,10 +232,10 @@ struct ChatView: View {
             }
 
             let starters: [(String, String, String)] = [
-                ("Inspect Linux environment", "terminal", "Run uname -a, check python3, git, and list /root/workspace."),
-                ("Build a Python script", "chevron.left.forwardslash.chevron.right", "Create a Python CLI script in /root/workspace and run tests."),
-                ("Use /plan mode", "map", "/plan Design a clean project structure in /root/workspace."),
-                ("Git & Repo Workflow", "arrow.triangle.branch", "Check git status and summarize files in the current workspace.")
+                (AppLocalized("Inspect Linux environment"), "terminal", "Run uname -a, check python3, git, and list /root/workspace."),
+                (AppLocalized("Build a Python script"), "chevron.left.forwardslash.chevron.right", "Create a Python CLI script in /root/workspace and run tests."),
+                (AppLocalized("Use /plan mode"), "map", "/plan Design a clean project structure in /root/workspace."),
+                (AppLocalized("Git & Repo Workflow"), "arrow.triangle.branch", "Check git status and summarize files in the current workspace.")
             ]
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {

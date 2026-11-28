@@ -76,6 +76,13 @@ jobs:
           test -d "$app"
           test -f "$app/alpine-rootfs.zip"
           test -d "$app/default_mount"
+          test -f "$app/LICENSE"
+          test -f "$app/LICENSE.IOS"
+          test -f "$app/THIRD_PARTY_LICENSES.md"
+          for lang in en zh-Hans zh-Hant ja ko; do
+            test -f "$app/${lang}.lproj/Localizable.strings" || { echo "Missing ${lang}.lproj/Localizable.strings"; exit 1; }
+            test -f "$app/${lang}.lproj/InfoPlist.strings" || { echo "Missing ${lang}.lproj/InfoPlist.strings"; exit 1; }
+          done
           ls -lh "$app"
 
       - name: Upload failure logs

@@ -3,6 +3,14 @@ options:
   bundleIdPrefix: io.github.jayvoidba
   deploymentTarget:
     iOS: "16.0"
+  developmentLanguage: en
+  knownRegions:
+    - en
+    - zh-Hans
+    - zh-Hant
+    - ja
+    - ko
+    - Base
   createIntermediateGroups: true
   xcodeVersion: "16.0"
 
@@ -39,10 +47,19 @@ targets:
       - path: deps/resources/agy-version.txt
         buildPhase: resources
         optional: true
+      - path: deps/resources/alpine-packages.txt
+        buildPhase: resources
+        optional: true
       - path: deps/resources/RootfsPatch.bundle
         type: folder
         buildPhase: resources
         optional: true
+      - path: LICENSE
+        buildPhase: resources
+      - path: LICENSE.IOS
+        buildPhase: resources
+      - path: THIRD_PARTY_LICENSES.md
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: Antigravity

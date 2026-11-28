@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Smoke-test the built Alpine aarch64 rootfs & Antigravity CLI inside native iSH-ARM64.
+# Smoke-test the built Alpine aarch64 rootfs & official Antigravity CLI inside native iSH-ARM64.
+# When BUNDLE_AGY=0 (the default for open-source distribution builds), official `agy` is fetched
+# into an isolated temporary copy of the rootfs solely for CI verification and removed afterwards,
+# ensuring the shipped alpine-rootfs.zip remains 100% open-source.
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ISH_BIN="${ISH_BIN:-$ROOT_DIR/deps/ish/build-native/ish}"
 ROOTFS_DIR="${ROOTFS_DIR:-$ROOT_DIR/deps/resources/alpine-rootfs}"
+AGY_MANIFEST_URL="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64_musl.json"
 
 [ -x "$ISH_BIN" ] || { echo "ERROR: native ish binary not found at $ISH_BIN" >&2; exit 1; }
 [ -d "$ROOTFS_DIR/data" ] || { echo "ERROR: rootfs not found at $ROOTFS_DIR" >&2; exit 1; }
@@ -20,11 +24,49 @@ curl --version | head -n 1
 python3 --version
 jq --version
 test -s /etc/ssl/certs/ca-certificates.crt
+test -s /etc/alpine-packages.txt
 echo "ALPINE_BASE_OK"
 '
 
+TEST_ROOTFS="$ROOTFS_DIR"
+TMP_WORK=""
+cleanup() {
+    if [ -n "$TMP_WORK" ] && [ -d "$TMP_WORK" ]; then
+        rm -rf "$TMP_WORK"
+    fi
+}
+trap cleanup EXIT
+
+if [ ! -f "$ROOTFS_DIR/data/usr/local/bin/agy" ]; then
+    echo "==> Staging temporary rootfs copy with official agy (CI-only verification, not shipped)..."
+    TMP_WORK="$(mktemp -d)"
+    cp -R "$ROOTFS_DIR" "$TMP_WORK/rootfs"
+    TEST_ROOTFS="$TMP_WORK/rootfs"
+
+    MANIFEST_JSON="$(curl -fsSL "$AGY_MANIFEST_URL")"
+    AGY_VERSION="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["version"])' <<< "$MANIFEST_JSON")"
+    AGY_URL="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["url"])' <<< "$MANIFEST_JSON")"
+    AGY_SHA512="$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["sha512"])' <<< "$MANIFEST_JSON")"
+
+    curl -fsSL -o "$TMP_WORK/agy.tar.gz" "$AGY_URL"
+    if command -v shasum >/dev/null 2>&1; then
+        ACTUAL_SHA512="$(shasum -a 512 "$TMP_WORK/agy.tar.gz" | awk '{print $1}')"
+    else
+        ACTUAL_SHA512="$(sha512sum "$TMP_WORK/agy.tar.gz" | awk '{print $1}')"
+    fi
+    [ "$ACTUAL_SHA512" = "$AGY_SHA512" ] || { echo "ERROR: SHA-512 mismatch for agy $AGY_VERSION" >&2; exit 1; }
+
+    mkdir -p "$TMP_WORK/stage/usr/local/bin"
+    tar -xzf "$TMP_WORK/agy.tar.gz" -C "$TMP_WORK/stage"
+    mv "$TMP_WORK/stage/antigravity" "$TMP_WORK/stage/usr/local/bin/agy"
+    chmod 0755 "$TMP_WORK/stage/usr/local/bin/agy"
+    COPYFILE_DISABLE=1 tar -czf "$TMP_WORK/payload.tgz" -C "$TMP_WORK/stage" usr
+    "$ISH_BIN" -f "$TEST_ROOTFS" /bin/sh -c 'cd / && tar -xzf - && chmod 0755 /usr/local/bin/agy && ln -sf /usr/local/bin/agy /root/.local/bin/agy' < "$TMP_WORK/payload.tgz"
+    echo "Staged official agy v${AGY_VERSION} in temporary CI rootfs"
+fi
+
 echo "==> 2. Verifying Antigravity CLI (agy --version) inside iSH-ARM64..."
-"$ISH_BIN" -f "$ROOTFS_DIR" /bin/sh -c '
+"$ISH_BIN" -f "$TEST_ROOTFS" /bin/sh -c '
 set -e
 export HOME=/root
 export GODEBUG=asyncpreemptoff=1
@@ -36,7 +78,7 @@ agy --version
 '
 
 echo "==> 3. Verifying Antigravity ACP JSON-RPC initialize handshake inside iSH-ARM64..."
-ACP_OUT="$("$ISH_BIN" -f "$ROOTFS_DIR" /bin/sh -c '
+ACP_OUT="$("$ISH_BIN" -f "$TEST_ROOTFS" /bin/sh -c '
 export HOME=/root
 export GODEBUG=asyncpreemptoff=1
 export GOMAXPROCS=2
@@ -49,6 +91,6 @@ if echo "$ACP_OUT" | grep -q '"Antigravity ACP Server"'; then
     echo "OK: Antigravity ACP Server responded cleanly inside iSH-ARM64!"
 else
     echo "WARN: ACP handshake did not return expected server banner; inspecting stderr..."
-    "$ISH_BIN" -f "$ROOTFS_DIR" /bin/sh -c 'cat /tmp/acp-ci-err.log 2>/dev/null || true'
+    "$ISH_BIN" -f "$TEST_ROOTFS" /bin/sh -c 'cat /tmp/acp-ci-err.log 2>/dev/null || true'
     exit 1
 fi

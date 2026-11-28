@@ -32,21 +32,38 @@
 
 1. 前往 [Releases](https://github.com/Jay-Void-BA/Antigravity-ios/releases) 下载 `Antigravity-<version>-<build>-unsigned.ipa`。
 2. 使用 **SideStore**、**AltStore** 或 **Sideloadly** 自签安装（巨魔用户可直接使用 **TrollStore** 安装）。
-3. 首次启动会自动在本地解压内置的 Alpine Linux `aarch64` + `agy` 镜像（约 20–40 秒）。
-4. 进入 **设置 → Antigravity 账号**，使用 Google OAuth（内置 Safari 自动回跳或手动粘贴授权码）、Gemini API Key 或导入凭证完成登录。
+3. 首次启动会自动在本地解压内置的开源 Alpine Linux `aarch64` 镜像（约 10 秒）。
+4. 点击首页的 **安装官方 Antigravity CLI**（或进入 **设置 → Antigravity 运行时**），应用会直接从 Google 官方渠道下载最新 `linux_arm64_musl` 二进制并执行 SHA-512 校验安装。
+5. 进入 **设置 → Antigravity 账号**，使用 Google OAuth（内置 Safari 自动回跳或手动粘贴授权码）、Gemini API Key 或导入凭证完成登录。
+
+> 为严格遵守开源协议与 Google 服务条款，公开 Release IPA 默认**不打包二次分发** Google 闭源 `agy` 二进制（`BUNDLE_AGY=0`），仅包含开源组件；个人自编译如需预打包可自行指定 `BUNDLE_AGY=1`。
+
+---
+
+## 多语言支持（i18n）
+
+内置实时应用内语言切换（无需重启）与系统语言自动跟随，完整支持：
+- **English**（英语）
+- **简体中文**（`zh-Hans`）
+- **繁體中文**（`zh-Hant`）
+- **日本語**（`ja`）
+- **한국어**（`ko`）
+
+可在 **设置 → 外观与语言 → 语言** 随时切换。
 
 ---
 
 ## CI/CD 与源码构建
 
-- **`.github/workflows/ci.yml`**：自动编译 `ish-arm64` 静态库、构建 Alpine 3.21 + 最新 `agy` rootfs、在原生 `ish-arm64` 内验证 `agy --version` 与 `agy acp` 握手、通过 XcodeGen 生成工程并打包验证未签名 iOS Archive。
+- **`.github/workflows/ci.yml`**：自动编译 `ish-arm64` 静态库、构建开源 Alpine 3.21 rootfs、在临时 CI 沙盒内验证官方 `agy --version` 与 `agy acp` 握手、通过 XcodeGen 生成工程并打包验证未签名 iOS Archive。
 - **`.github/workflows/release.yml`**：一键打包未签名 `.ipa`、生成 `.sha256` 校验与发布清单 JSON、自动打 Tag 并发布 GitHub Release。
 
 ---
 
-## 许可证与致谢
+## 许可证、合规说明与致谢
 
-本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 开源，详见 [LICENSE](LICENSE) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
+本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 开源，详见 [LICENSE](LICENSE)、[LICENSE.IOS](LICENSE.IOS) 与 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)。
 
-- 感谢 **[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)** 与 **[OpenMinis](https://github.com/OpenMinis/OpenMinis)** 提供的优秀开源 ARM64 iSH 引擎及设计参考。
-- 维护者：**Jay-Void-BA**。
+- 感谢 **[OpenMinis/ish-arm64](https://github.com/OpenMinis/ish-arm64)**（GPL-3.0 + `LICENSE.IOS`）与 **[OpenMinis](https://github.com/OpenMinis/OpenMinis)**（GPL-3.0）提供的开源 ARM64 iSH 引擎及设计参考。
+- **Google Antigravity CLI (`agy`)** 为受 [Google Antigravity 服务条款](https://antigravity.google/terms) 约束的专有软件，不在公开安装包中二次分发，由用户在设备端直接从官方渠道获取。
+- 本项目为 **Jay-Void-BA** 维护的独立开源项目，与 Google LLC 无隶属或官方背书关系。

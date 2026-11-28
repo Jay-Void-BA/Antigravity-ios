@@ -33,8 +33,8 @@ final class NotificationHelper {
         DispatchQueue.main.async {
             guard UIApplication.shared.applicationState != .active else { return }
             let content = UNMutableNotificationContent()
-            content.title = "Approval Needed"
-            content.body = "Antigravity wants to run: \(toolTitle)"
+            content.title = AppLocalized("Approval Needed")
+            content.body = AppLocalized("Antigravity wants to run: %@", toolTitle)
             content.sound = .default
             let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
             UNUserNotificationCenter.current().add(req)

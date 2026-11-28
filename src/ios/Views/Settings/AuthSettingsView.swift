@@ -100,7 +100,7 @@ struct AuthSettingsView: View {
                     .font(.system(.body, design: .monospaced))
                 Button("Save & Activate Gemini API Key") {
                     manager.configureGeminiAPIKey(apiKey, customBaseURL: customBaseURL)
-                    alertMessage = "Gemini API Key saved and `modelProvider: \"gemini\"` enabled."
+                    alertMessage = AppLocalized("Gemini API Key saved and Gemini provider enabled.")
                 }
                 .disabled(apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } header: {
@@ -129,9 +129,9 @@ struct AuthSettingsView: View {
             case .success(let url):
                 do {
                     try manager.importOAuthTokenFile(from: url)
-                    alertMessage = "OAuth token imported successfully!"
+                    alertMessage = AppLocalized("OAuth token imported successfully!")
                 } catch {
-                    alertMessage = "Import failed: \(error.localizedDescription)"
+                    alertMessage = AppLocalized("Import failed: %@", error.localizedDescription)
                 }
             case .failure(let err):
                 alertMessage = err.localizedDescription

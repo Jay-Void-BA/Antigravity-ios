@@ -1,6 +1,7 @@
 //
 //  ANSIParser.swift
-//  MinisApp
+//  Antigravity for iOS — adapted from OpenMinis/OpenMinis (GNU GPL v3.0)
+//  Modified 2026-11-28 by Jay-Void-BA for Antigravity for iOS.
 //
 //  VT100/xterm escape sequence parser (state machine)
 //

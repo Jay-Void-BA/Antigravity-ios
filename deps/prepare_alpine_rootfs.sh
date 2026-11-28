@@ -26,7 +26,10 @@ ALPINE_MINOR="${ALPINE_MINOR:-0}"
 ALPINE_ARCH="aarch64"
 ALPINE_MIRROR="https://dl-cdn.alpinelinux.org/alpine"
 AGY_MANIFEST_URL="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64_musl.json"
-BUNDLE_AGY="${BUNDLE_AGY:-1}"
+# Default BUNDLE_AGY=0: do not redistribute Google's proprietary `agy` binary inside
+# public GPL-3.0 release IPAs. Users fetch the official binary directly on-device
+# (or private local builds may opt in via BUNDLE_AGY=1).
+BUNDLE_AGY="${BUNDLE_AGY:-0}"
 
 log()  { printf '\033[1;34m[rootfs] %s\033[0m\n' "$*"; }
 ok()   { printf '\033[1;32m[rootfs] OK: %s\033[0m\n' "$*"; }
@@ -126,10 +129,12 @@ update-ca-certificates 2>/dev/null || true
 
 mkdir -p /root/workspace /root/.local/bin /root/.gemini/antigravity-cli /usr/local/bin /etc/profile.d /tmp
 chmod 1777 /tmp
+apk info -v | sort > /etc/alpine-packages.txt
 rm -rf /var/cache/apk/* /tmp/*
 echo "Guest packages OK: bash=$(bash --version | head -n1), git=$(git --version), python=$(python3 --version)"
 GUEST_EOF
-    ok "Alpine packages installed inside fakefs"
+    cp "$OUTPUT_ROOTFS/data/etc/alpine-packages.txt" "$OUTPUT_DIR/alpine-packages.txt"
+    ok "Alpine packages installed inside fakefs ($(wc -l < "$OUTPUT_DIR/alpine-packages.txt" | tr -d ' ') packages recorded)"
 }
 
 install_antigravity_cli() {

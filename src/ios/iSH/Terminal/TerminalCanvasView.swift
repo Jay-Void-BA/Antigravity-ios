@@ -1,6 +1,7 @@
 //
 //  TerminalCanvasView.swift
-//  MinisApp
+//  Antigravity for iOS — adapted from OpenMinis/OpenMinis (GNU GPL v3.0)
+//  Modified 2026-11-28 by Jay-Void-BA for Antigravity for iOS.
 //
 //  UIScrollView-backed terminal renderer using UITextView for native text selection.
 //  Uses NSAttributedString for ANSI color rendering with a cursor overlay.

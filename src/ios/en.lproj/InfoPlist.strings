@@ -1,0 +1,6 @@
+/* Antigravity for iOS — en InfoPlist.strings */
+
+"NSLocalNetworkUsageDescription" = "Antigravity uses local loopback and local network access for the local agent engine and OAuth sign-in callback.";
+"NSMicrophoneUsageDescription" = "Antigravity uses the microphone for voice-to-text prompt dictation.";
+"NSPhotoLibraryUsageDescription" = "Antigravity uses photo library access so you can attach images to conversations.";
+"NSSpeechRecognitionUsageDescription" = "Antigravity uses speech recognition for voice prompt dictation.";

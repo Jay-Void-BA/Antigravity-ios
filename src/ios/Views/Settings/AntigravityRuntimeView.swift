@@ -1,6 +1,6 @@
 //
 //  AntigravityRuntimeView.swift
-//  Antigravity for iOS — Manage local `agy` CLI version, official manifest updates, transport, and workspace
+//  Antigravity for iOS — Manage local `agy` CLI installation/updates, transport, and workspace
 //
 
 import SwiftUI
@@ -15,12 +15,12 @@ struct AntigravityRuntimeView: View {
 
     var body: some View {
         List {
-            Section("Antigravity CLI (linux_arm64_musl)") {
+            Section {
                 LabeledContent("Installed Version", value: manager.installedAgyVersion)
                 if let latest = manager.latestAgyManifest {
                     LabeledContent("Latest Release", value: latest.version)
                 }
-                LabeledContent("ACP Engine", value: acp.isConnected ? "Connected" : "Idle")
+                LabeledContent("ACP Engine", value: acp.isConnected ? AppLocalized("Connected") : AppLocalized("Idle"))
 
                 Button {
                     Task {
@@ -28,9 +28,9 @@ struct AntigravityRuntimeView: View {
                         defer { isChecking = false }
                         do {
                             let m = try await manager.checkLatestAgyVersion()
-                            statusMessage = "Latest official release: v\(m.version)"
+                            statusMessage = AppLocalized("Latest official release: v%@", m.version)
                         } catch {
-                            statusMessage = "Check failed: \(error.localizedDescription)"
+                            statusMessage = AppLocalized("Check failed: %@", error.localizedDescription)
                         }
                     }
                 } label: {
@@ -48,12 +48,14 @@ struct AntigravityRuntimeView: View {
                             try await manager.installOrUpdateAgy()
                             statusMessage = manager.updateProgressText
                         } catch {
-                            statusMessage = "Update failed: \(error.localizedDescription)"
+                            statusMessage = AppLocalized("Update failed: %@", error.localizedDescription)
                         }
                     }
                 } label: {
                     HStack {
-                        Text(manager.isAgyBinaryPresent ? "Download & Update Antigravity CLI" : "Download & Install Antigravity CLI")
+                        Text(manager.isAgyBinaryPresent
+                             ? AppLocalized("Download & Update Antigravity CLI")
+                             : AppLocalized("Download & Install Antigravity CLI"))
                         Spacer()
                         if manager.isUpdatingAgy { ProgressView().controlSize(.small) }
                     }
@@ -69,6 +71,15 @@ struct AntigravityRuntimeView: View {
                 if let status = statusMessage {
                     Text(status).font(.caption).foregroundStyle(.blue)
                 }
+
+                Link(destination: URL(string: "https://antigravity.google/terms")!) {
+                    Label("Google Antigravity Terms of Service", systemImage: "safari")
+                        .font(.footnote)
+                }
+            } header: {
+                Text("Antigravity CLI (linux_arm64_musl)")
+            } footer: {
+                Text("Downloads the unmodified official Google Antigravity CLI directly onto your device with SHA-512 verification. Use is subject to Google Antigravity Terms of Service.")
             }
 
             Section {
@@ -106,7 +117,7 @@ struct AntigravityRuntimeView: View {
             Section {
                 Button("Restart Local ACP Server", role: .destructive) {
                     acp.stop()
-                    statusMessage = "Local ACP process stopped. Next prompt will restart it."
+                    statusMessage = AppLocalized("Local ACP process stopped. Next prompt will restart it.")
                 }
             }
         }

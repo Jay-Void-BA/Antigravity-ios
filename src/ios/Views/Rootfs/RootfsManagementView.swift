@@ -198,7 +198,7 @@ final class RootfsManagementViewModel: ObservableObject {
 
     func install() {
         isProcessing = true
-        statusMessage = "Installing Alpine Linux aarch64..."
+        statusMessage = AppLocalized("Installing Alpine Linux aarch64...")
         resultMessage = nil
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -206,14 +206,14 @@ final class RootfsManagementViewModel: ObservableObject {
                 DispatchQueue.main.async {
                     self.isProcessing = false
                     self.lastOperationSuccess = true
-                    self.resultMessage = "Rootfs installed successfully."
+                    self.resultMessage = AppLocalized("Rootfs installed successfully.")
                     self.refresh()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.isProcessing = false
                     self.lastOperationSuccess = false
-                    self.resultMessage = "Install failed: \(error.localizedDescription)"
+                    self.resultMessage = AppLocalized("Install failed: %@", error.localizedDescription)
                 }
             }
         }
@@ -221,7 +221,7 @@ final class RootfsManagementViewModel: ObservableObject {
 
     func resetRootfs(keepUserData: Bool) {
         isProcessing = true
-        statusMessage = keepUserData ? "Backing up /root and resetting..." : "Resetting rootfs..."
+        statusMessage = keepUserData ? AppLocalized("Backing up /root and resetting...") : AppLocalized("Resetting rootfs...")
         resultMessage = nil
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -232,15 +232,15 @@ final class RootfsManagementViewModel: ObservableObject {
                     self.backupURL = backup
                     self.hasBackup = backup != nil
                     self.resultMessage = keepUserData
-                        ? "Rootfs reset with /root backed up. Restart the app to reinstall."
-                        : "Rootfs reset complete. Restart the app to reinstall."
+                        ? AppLocalized("Rootfs reset with /root backed up. Restart the app to reinstall.")
+                        : AppLocalized("Rootfs reset complete. Restart the app to reinstall.")
                     self.refresh()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.isProcessing = false
                     self.lastOperationSuccess = false
-                    self.resultMessage = "Reset failed: \(error.localizedDescription)"
+                    self.resultMessage = AppLocalized("Reset failed: %@", error.localizedDescription)
                 }
             }
         }
@@ -249,21 +249,21 @@ final class RootfsManagementViewModel: ObservableObject {
     func restoreBackup() {
         guard let url = backupURL else { return }
         isProcessing = true
-        statusMessage = "Restoring /root..."
+        statusMessage = AppLocalized("Restoring /root...")
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try RootfsManager.shared.restoreUserData(from: url)
                 DispatchQueue.main.async {
                     self.isProcessing = false
                     self.lastOperationSuccess = true
-                    self.resultMessage = "User data restored successfully."
+                    self.resultMessage = AppLocalized("User data restored successfully.")
                     self.refresh()
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.isProcessing = false
                     self.lastOperationSuccess = false
-                    self.resultMessage = "Restore failed: \(error.localizedDescription)"
+                    self.resultMessage = AppLocalized("Restore failed: %@", error.localizedDescription)
                 }
             }
         }
