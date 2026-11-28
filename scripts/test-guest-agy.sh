@@ -101,6 +101,11 @@ import array, fcntl, os, pty, select, socket, subprocess, sys, termios, time
 
 # A) Test 64-bit ARM64 SCM_RIGHTS passing 3 fds (pipe + PTY slave) with MSG_CMSG_CLOEXEC
 s1, s2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+for attempt in range(16):
+    s1.sendall(b"ok")
+    msg, _, _, sender = s2.recvmsg(2)
+    assert msg == b"ok" and sender is None, (attempt, msg, sender)
+
 master, slave = pty.openpty()
 r_pipe, w_pipe = os.pipe()
 os.write(w_pipe, b"SCM_PIPE_OK")
@@ -112,8 +117,9 @@ os.close(slave)
 os.close(r_pipe)
 
 MSG_CMSG_CLOEXEC = 0x40000000
-msg, ancdata, flags, _ = s2.recvmsg(64, socket.CMSG_SPACE(4 * 4), MSG_CMSG_CLOEXEC)
+msg, ancdata, flags, sender = s2.recvmsg(64, socket.CMSG_SPACE(4 * 4), MSG_CMSG_CLOEXEC)
 assert msg == b"URPC_HDR", f"unexpected msg {msg!r}"
+assert sender is None, f"unexpected socketpair sender {sender!r}"
 fds_in = array.array("i")
 for cmsg_level, cmsg_type, cmsg_data in ancdata:
     if cmsg_level == socket.SOL_SOCKET and cmsg_type == socket.SCM_RIGHTS:

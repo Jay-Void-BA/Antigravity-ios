@@ -15,6 +15,7 @@ before compiling iOS static libraries and the native macOS rootfs builder:
      tool execution in `agy`.
    - Fix recvmsg msg_controllen calculation, MSG_CMSG_CLOEXEC handling, scm memory
      leak, and replace open(".") with open("/dev/null") to avoid iOS sandbox aborts.
+   - Handle receives on unnamed Darwin UNIX sockets without decoding an absent sender.
 4. fs/pty.c & fs/tty.c:
    - Hang up PTY master reliably when all userland slave fds close (list_empty(&fds)),
      drain buffered output before returning EOF on hangup, check tty->hung_up inside
@@ -507,6 +508,58 @@ def patch_sock_scm_rights(ish_dir: str) -> None:
         new_recv_scm,
         "uint_t guest_ctrl_cap = msg_fake.msg_controllen;",
         "fs/sock.c (sys_recvmsg 64-bit SCM_RIGHTS, MSG_CMSG_CLOEXEC_, msg_controllen)",
+    )
+
+    old_recv_name = """    struct msghdr msg;
+
+    // msg_name
+    char msg_name[msg_fake.msg_namelen];
+    if (msg_fake.msg_name != 0) {
+        msg.msg_name = msg_name;
+        msg.msg_namelen = sizeof(msg_name);
+    } else {
+        msg.msg_name = NULL;
+        msg.msg_namelen = 0;
+    }"""
+    new_recv_name = """    struct msghdr msg = {0};
+
+    // Receive the full native sender address and apply the guest capacity on copyout.
+    struct sockaddr_storage msg_name;
+    if (msg_fake.msg_name != 0) {
+        msg.msg_name = &msg_name;
+        msg.msg_namelen = sizeof(msg_name);
+    }"""
+    replace_once(
+        sock_c,
+        old_recv_name,
+        new_recv_name,
+        "struct sockaddr_storage msg_name;",
+        "fs/sock.c (use a full host recvmsg address buffer)",
+    )
+
+    old_recv_copy_name = """    // msg_name (changed)
+    if (msg.msg_name != 0) {
+        int err = sockaddr_write(msg_fake.msg_name, msg.msg_name, sizeof(msg_name), &msg.msg_namelen);
+        if (err < 0)
+            return err;
+    }
+    msg_fake.msg_namelen = msg.msg_namelen;"""
+    new_recv_copy_name = """    // Darwin can return a zero-length sender for connected UNIX sockets.
+    // The payload and descriptors may already have been received in that case.
+    if (msg.msg_name != NULL && msg.msg_namelen >= offsetof(struct sockaddr, sa_data)) {
+        int err = sockaddr_write(msg_fake.msg_name, msg.msg_name, msg_fake.msg_namelen, &msg.msg_namelen);
+        if (err < 0)
+            return err;
+    } else {
+        msg.msg_namelen = 0;
+    }
+    msg_fake.msg_namelen = msg.msg_namelen;"""
+    replace_once(
+        sock_c,
+        old_recv_copy_name,
+        new_recv_copy_name,
+        "Darwin can return a zero-length sender for connected UNIX sockets.",
+        "fs/sock.c (skip recvmsg copyout when the sender address is absent)",
     )
 
 
