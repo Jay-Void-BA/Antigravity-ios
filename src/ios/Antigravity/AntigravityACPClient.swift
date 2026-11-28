@@ -447,7 +447,7 @@ final class AntigravityACPClient: ObservableObject {
     private func writeJSON(_ object: [String: Any]) -> Bool {
         guard var data = try? JSONSerialization.data(withJSONObject: object, options: []) else { return false }
         data.append(0x0A)
-        return process?.writeData(data) == true
+        return process?.write(data) == true
     }
 
     // MARK: - Incoming Stream Handling

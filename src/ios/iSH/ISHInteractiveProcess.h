@@ -29,7 +29,7 @@ typedef void (^ISHInteractiveExitCallback)(int exitCode);
 - (BOOL)writeLine:(NSString *)line;
 
 /// Write raw bytes to guest stdin. Thread-safe.
-- (BOOL)writeData:(NSData *)data;
+- (BOOL)writeData:(NSData *)data NS_SWIFT_NAME(write(_:));
 
 /// Close guest stdin pipe (sends EOF to process).
 - (void)closeStdin;

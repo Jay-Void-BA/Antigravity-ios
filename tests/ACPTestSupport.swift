@@ -24,7 +24,7 @@ final class ISHInteractiveProcess {
         return true
     }
 
-    func writeData(_ data: Data) -> Bool {
+    func write(_ data: Data) -> Bool {
         guard acceptsWrites, isRunning, data.last == 10,
               let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
         sent.append(message)
