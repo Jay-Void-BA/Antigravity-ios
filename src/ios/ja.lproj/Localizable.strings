@@ -347,3 +347,23 @@
 "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "サインインが必要です。「設定 → Antigravity アカウント」から Google または Gemini API キーでログインしてください。";
 "Antigravity process exited (code %d)." = "Antigravity プロセスが終了しました（コード %d）。";
 "Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "8 並列接続で未改変の公式 Google Antigravity CLI をデバイスへ直接ダウンロードし SHA-512 検証を行います。利用は Google Antigravity 利用規約に従います。";
+
+/* Conversation controls */
+"Add Attachment" = "添付ファイルを追加";
+"Ask" = "確認";
+"Chat Options" = "チャットオプション";
+"Disconnected" = "未接続";
+"Dismiss Error" = "エラーを閉じる";
+"Edits" = "編集";
+"Jump to Latest" = "最新メッセージへ移動";
+"Mode" = "実行モード";
+"Model and Thinking Level" = "モデルと推論レベル";
+"More Actions" = "その他の操作";
+"No Matching Conversations" = "一致する会話がありません";
+"Remove Attachment" = "添付ファイルを削除";
+"Review Permissions" = "権限リクエストを確認";
+"Searching conversations…" = "会話を検索中…";
+"Send Message" = "メッセージを送信";
+"Start Dictation" = "音声入力を開始";
+"Stop Dictation" = "音声入力を停止";
+"Stop Generation" = "生成を停止";

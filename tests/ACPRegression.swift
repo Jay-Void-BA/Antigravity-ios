@@ -10,7 +10,12 @@ struct ACPRegression {
     static func main() async throws {
         try await testACPTurns()
         try await testStreamTurn()
-        print("ACP approval, command output, cancellation, reconnect, and stream-JSON checks passed")
+        try await testFileMentions()
+        try await testConversationSearch()
+        try await testTranscriptWrites()
+        try testChatRenderingInputs()
+        try testJSONLineDecoding()
+        print("Default agent launch, ACP approval, streaming, storage, and chat rendering input checks passed")
     }
 
     private static func testACPTurns() async throws {
@@ -34,12 +39,18 @@ struct ACPRegression {
 
         try await waitFor("start ACP") { ISHInteractiveProcess.launched.count == 1 }
         let process = ISHInteractiveProcess.launched[0]
+        try require(process.executable == "/usr/local/bin/agy" && process.arguments == ["acp"], "ACP default must use the official built-in agent")
         try await waitFor("initialize request") { process.sent.contains { $0["method"] as? String == "initialize" } }
         try reply(to: request(process, "initialize"), with: ["protocolVersion": 1], on: process)
         try await waitFor("two session/new requests") { requests(process, "session/new").count == 2 }
         try require(ISHInteractiveProcess.launched.count == 1, "Concurrent startup launched more than one ACP process")
         for message in requests(process, "session/new") {
-            let cwd = (message["params"] as? [String: Any])?["cwd"] as? String
+            let params = message["params"] as? [String: Any] ?? [:]
+            try require(
+                Set(params.keys) == ["cwd", "mcpServers"] && (params["mcpServers"] as? [[String: Any]])?.isEmpty == true,
+                "Unexpected settings in a default ACP session"
+            )
+            let cwd = params["cwd"] as? String
             try reply(to: message, with: ["sessionId": cwd == "/root/first" ? "first" : "second"], on: process)
         }
         try await waitFor("two prompt requests") { requests(process, "session/prompt").count == 2 }
@@ -47,17 +58,31 @@ struct ACPRegression {
         let secondPrompt = try request(process, "session/prompt", session: "second")
         let blocks = (firstPrompt["params"] as? [String: Any])?["prompt"] as? [[String: Any]]
         try require(blocks?.compactMap { $0["type"] as? String } == ["resource", "image", "text"], "Prompt attachments were lost")
+        let attachmentResource = blocks?.first?["resource"] as? [String: String]
+        try require(attachmentResource == ["uri": "file://test.txt", "text": "hello"], "Embedded text attachment changed")
+        try require(blocks?[1]["data"] as? String == "aGVsbG8=", "Image attachment was encoded incorrectly")
+        try require(blocks?.last?["text"] as? String == "Run printf", "A fresh ACP session modified the user prompt")
 
         try permission(id: "orphan", session: "unknown", on: process)
         try permission(id: "empty", session: "first", options: [], on: process)
         try require(outcome(process, id: "orphan")?["outcome"] == "cancelled", "Unknown session was left waiting")
         try require(outcome(process, id: "empty")?["outcome"] == "cancelled", "Empty options produced a card with no buttons")
 
+        let thoughtChunk = "thinking 👩🏽‍💻\n"
+        for _ in 0..<160 {
+            try update(session: "first", kind: "agent_thought_chunk", fields: ["content": ["text": thoughtChunk]], on: process)
+        }
+        try require(first.messages.last?.blocks.isEmpty == true, "The burst updated the transcript before the batch was flushed")
+
         try permission(id: 42, session: "first", on: process)
         try permission(id: 42, session: "first", on: process)
         try permission(id: "42", session: "second", on: process)
         try require(NotificationHelper.shared.permissions.count == 2, "Duplicate or unusable permissions triggered notifications")
         try require(first.pendingPermissions.count == 1 && second.pendingPermissions.count == 1, "Approval routed to the wrong chat")
+        try require(
+            first.messages.last?.blocks.first?.content == String(repeating: thoughtChunk, count: 160),
+            "Permission appeared before the buffered reasoning was published"
+        )
         try require(store.pendingApprovalSessionIds == [first.sessionId, second.sessionId], "Sidebar approval badges were not set")
         try require(ChatViewModelStore.shared.viewModel(for: first.sessionId) === first, "Navigating away lost the approval")
         let allow = first.pendingPermissions[0]
@@ -71,7 +96,6 @@ struct ACPRegression {
         try require(outcome(process, id: "42")?["optionId"] == "deny", "Deny did not return the string request ID")
         try require(store.pendingApprovalSessionIds.isEmpty, "Resolved approvals left sidebar badges")
 
-        try update(session: "first", kind: "agent_thought_chunk", fields: ["content": ["text": "thinking"]], on: process)
         try update(session: "first", kind: "tool_call", fields: [
             "toolCallId": "command", "title": "printf", "rawInput": ["command": "printf"], "kind": "execute"
         ], on: process)
@@ -82,7 +106,19 @@ struct ACPRegression {
         try update(session: "first", kind: "tool_call_update", fields: [
             "toolCallId": "command", "content": [["type": "diff", "path": "/root/first/out.txt", "newText": "result"]]
         ], on: process)
-        try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "done"]], on: process)
+        let chunks = ["done", " with ", "👋🏼", "\n"]
+        for chunk in chunks {
+            try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": chunk]], on: process)
+        }
+        try await waitFor("publish the full text batch") { first.messages.last?.blocks.last?.content == chunks.joined() }
+        let textBlockId = first.messages.last?.blocks.last?.id
+        try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "checkpoint"]], on: process)
+        first.checkpointNow()
+        try require(
+            store.loadMessages(for: first.sessionId).last?.blocks.last?.content == chunks.joined() + "checkpoint",
+            "Immediate checkpoint lost pending text"
+        )
+        try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "!"]], on: process)
         try reply(to: firstPrompt, with: ["stopReason": "end_turn", "usage": ["inputTokens": 7]], on: process)
         try reply(to: secondPrompt, with: ["stopReason": "end_turn"], on: process)
         try await waitFor("finish both ACP turns") { !first.isStreaming && !second.isStreaming }
@@ -90,13 +126,20 @@ struct ACPRegression {
         try require(output?.toolStatus == "completed" && output?.toolOutput == "command returned\n𠮷", "Partial tool update lost status or output")
         try require(output?.diffNewText == "result" && output?.toolTitle == "printf", "Tool details or diff were lost")
         try require(first.messages.last?.blocks.map(\.kind) == [.thinking, .toolCall, .text], "Streamed blocks arrived out of order")
+        try require(first.messages.last?.blocks.last?.id == textBlockId, "Chunk batches replaced the active block ID")
+        try require(first.messages.last?.blocks.last?.content == chunks.joined() + "checkpoint!", "Turn completion lost pending text")
         try require(first.session.totalInputTokens == 7, "Usage was lost")
         try require(store.loadMessages(for: first.sessionId) == first.messages, "Final command output was not checkpointed")
+        let savesBefore = store.transcriptSaveCount
+        ChatViewModelStore.shared.checkpointAllActive()
+        ChatViewModelStore.shared.checkpointAllActive()
+        try require(store.transcriptSaveCount == savesBefore, "Repeated checkpoints saved unchanged conversations")
 
         first.inputText = "Cancel this turn"
         first.sendMessage()
         try await waitFor("cancellable prompt") { requests(process, "session/prompt").count == 3 }
         try permission(id: "cancel-me", session: "first", on: process)
+        try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "Partial reply"]], on: process)
         first.stopStreaming()
         try require(requests(process, "session/cancel").count == 1, "Stop did not notify agy")
         try require(outcome(process, id: "cancel-me")?["outcome"] == "cancelled", "Stop left a pending approval unanswered")
@@ -105,6 +148,10 @@ struct ACPRegression {
         try reply(to: requests(process, "session/prompt")[2], with: ["stopReason": "cancelled"], on: process)
         try await waitFor("cancelled turn to finish") { !first.isStreaming }
         try require(store.pendingApprovalSessionIds.isEmpty, "Cancellation left a sidebar badge")
+        try require(
+            store.loadMessages(for: first.sessionId).last?.blocks.last?.content == "Partial reply",
+            "Cancellation lost the already received text"
+        )
 
         first.inputText = "Handle a lost permission reply"
         first.sendMessage()
@@ -140,7 +187,11 @@ struct ACPRegression {
         chat.sendMessage()
         try await waitFor("start stream-JSON") { ISHInteractiveProcess.launched.count == 3 }
         let process = ISHInteractiveProcess.launched[2]
-        try require(process.arguments.contains("stream-json"), "Headless transport arguments changed")
+        try require(process.executable == "/usr/local/bin/agy" &&
+                    Array(process.arguments.prefix(4)) == ["-p", "Run pwd", "--output-format", "stream-json"],
+                    "Headless transport command or prompt changed")
+        try require(!process.arguments.dropFirst(2).contains { $0 == "--agent" || $0.hasPrefix("--agent=") },
+                    "A fresh headless session selected a custom agent")
         try process.emit(["event": "init", "conversation_id": "stream-session"])
         try process.emit(["event": "step_update", "step_update": [
             "step_type": "tool", "step_index": 1, "tool_name": "run_command", "state": "DONE",
@@ -151,7 +202,168 @@ struct ACPRegression {
         process.exit(0)
         try require(!chat.isStreaming && chat.session.acpSessionId == "stream-session", "Headless turn did not finish")
         try require(chat.messages.last?.blocks.first?.toolOutput == "/root/workspace", "Headless tool output was lost")
+        try require(chat.messages.last?.blocks.last?.content == "done", "Headless turn lost its buffered reply")
         try require(chat.session.totalOutputTokens == 3, "Headless result was lost or applied twice")
+    }
+
+    private static func testFileMentions() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let sources = workspace.appendingPathComponent("Sources")
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        try Data().write(to: sources.appendingPathComponent("Résumé.swift"))
+        try Data().write(to: workspace.appendingPathComponent(".Résumé.swift"))
+
+        let chat = ChatViewModel(sessionId: ChatStore.shared.createSession().id)
+        chat.changeWorkspace(workspace.path)
+        chat.inputText = "@unused"
+        chat.onInputChanged(chat.inputText)
+        chat.inputText = "@résUMÉ"
+        chat.onInputChanged(chat.inputText)
+        try await waitFor("show the newest mention search") { chat.showMentionMenu }
+        try require(chat.mentionFiles == ["Sources/Résumé.swift"], "Mention search lost a path or included a hidden file")
+        chat.applyMentionFile("Sources/Résumé.swift")
+        try require(chat.inputText == "@Sources/Résumé.swift " && !chat.showMentionMenu, "Mention selection changed")
+    }
+
+    private static func testConversationSearch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let title = ChatSession(title: "Paths in İSTANBUL")
+        let history = ChatSession(title: "Archived chat")
+        let sessions = [title, history]
+        let file = directory.appendingPathComponent("\(history.id).json")
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let transcript = SessionTranscript(sessionId: history.id, messages: [
+            ChatMessage(role: .assistant, blocks: [
+                ChatBlock(kind: .thinking, content: "Look up the directory"),
+                ChatBlock(kind: .toolCall, content: "Read notes", toolOutput: "tool output only"),
+                ChatBlock(kind: .text, content: "👩🏽‍💻 İSTANBUL\nstatus")
+            ])
+        ])
+        try encoder.encode(transcript).write(to: file, options: .atomic)
+
+        let searcher = ConversationSearch()
+        let hits = await searcher.search(query: " i\u{0307}stanbul ", sessions: sessions, directory: directory, revisions: [:])
+        try require(hits.map(\.id) == sessions.map(\.id), "Search lost a title, transcript match, or session order")
+        try require(hits.first?.snippet == nil && hits.last?.snippet == "👩🏽‍💻 İSTANBUL status", "Search misaligned a Unicode snippet")
+        let toolHits = await searcher.search(query: "tool output only", sessions: sessions, directory: directory, revisions: [:])
+        try require(toolHits.isEmpty, "Search included fields outside the existing scope")
+
+        let replacement = SessionTranscript(sessionId: history.id, messages: [ChatMessage(role: .user, text: "Fresh context")])
+        try encoder.encode(replacement).write(to: file, options: .atomic)
+        let replacements = await searcher.search(
+            query: "fresh context", sessions: sessions, directory: directory, revisions: [history.id: 1]
+        )
+        try require(replacements.first?.snippet == "Fresh context", "Search reused a stale transcript after an atomic save")
+    }
+
+    private static func testTranscriptWrites() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let files = TranscriptFiles(directory: directory)
+        let timestamp = Date(timeIntervalSince1970: 1_700_000_000)
+        let legacy = ChatMessage(role: .user, text: "Archived record", timestamp: timestamp)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(SessionTranscript(sessionId: "archive", messages: [legacy]))
+            .write(to: directory.appendingPathComponent("archive.json"))
+        try require(files.loadMessages(for: "archive") == [legacy], "Existing transcript could not be opened")
+
+        let blocked = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        files.save([legacy], for: "blocker") { _ in
+            blocked.signal()
+            _ = resume.wait(timeout: .now() + 5)
+        }
+        defer {
+            resume.signal()
+            files.flush()
+        }
+        try require(blocked.wait(timeout: .now() + 2) == .success, "Transcript writer did not start")
+
+        let writes = DispatchSemaphore(value: 0)
+        var newest: [ChatMessage] = []
+        for n in 0..<12 {
+            newest = [ChatMessage(role: .assistant, blocks: [ChatBlock(kind: .text, content: "Reply \(n) 👋")], timestamp: timestamp)]
+            files.save(newest, for: "archive") { result in
+                if case .success = result { writes.signal() }
+            }
+        }
+        files.save([legacy], for: "deleted") { _ in }
+        files.remove(["deleted"])
+        files.save([legacy], for: "cleared") { _ in }
+        files.save([], for: "cleared") { _ in }
+        try require(files.loadMessages(for: "archive") == newest, "Reopening missed the queued checkpoint")
+        let markdown = await files.exportMarkdown(for: ChatSession(id: "archive", title: "Build notes"))
+        try require(markdown.hasPrefix("# Build notes\n") && markdown.hasSuffix("## Antigravity\nReply 11 👋\n"),
+                    "Markdown export missed the newest queued reply")
+
+        resume.signal()
+        files.flush()
+        try require(writes.wait(timeout: .now()) == .success, "The newest checkpoint was not written")
+        try require(writes.wait(timeout: .now()) == .timedOut, "Superseded checkpoints reached disk")
+        try require(files.loadMessages(for: "archive") == newest, "The written transcript was stale")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let cleared = try decoder.decode(SessionTranscript.self, from: Data(contentsOf: directory.appendingPathComponent("cleared.json")))
+        try require(cleared.messages.isEmpty, "A queued checkpoint restored a cleared transcript")
+        try require(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("deleted.json").path),
+                    "A queued checkpoint recreated a deleted transcript")
+
+        let missing = directory.appendingPathComponent("retry", isDirectory: true)
+        let retryFiles = TranscriptFiles(directory: missing)
+        let attempt = DispatchSemaphore(value: 0)
+        retryFiles.save(newest, for: "retry") { _ in attempt.signal() }
+        try require(attempt.wait(timeout: .now() + 2) == .success, "Initial write did not finish")
+        try require(retryFiles.loadMessages(for: "retry") == newest, "An unsuccessful write dropped the pending transcript")
+        try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)
+        retryFiles.flush()
+        try require(TranscriptFiles(directory: missing).loadMessages(for: "retry") == newest, "Flush did not retry a failed write")
+    }
+
+    private static func testChatRenderingInputs() throws {
+        let markdown = " Intro **text** \n\n## 中文\n > First quote\n> 🚀\n---\n ``` swift\n\nlet value = 1  \n```\nTail"
+        try require(MarkdownBlock.parse(markdown) == [
+            .prose("Intro **text**"),
+            .heading(level: 2, text: "中文"),
+            .quote("First quote\n🚀"),
+            .divider,
+            .code(language: "swift", content: "\nlet value = 1  "),
+            .prose("Tail"),
+        ], "Optimized Markdown parsing changed block content or order")
+        try require(
+            MarkdownBlock.parse("```sh\nprintf ok\n") == [.code(language: "sh", content: "printf ok\n")],
+            "An unfinished streaming code fence lost text"
+        )
+        let log = "\n  Step one\nStep two 🚀\n" + String(repeating: "Build succeeded.\n", count: 10_000)
+        let block = ChatBlock(kind: .toolCall, toolOutput: log)
+        let preview = block.toolOutputPreview ?? ""
+        try require(preview.hasPrefix("Step one Step two 🚀 ") && preview.unicodeScalars.count <= 512,
+                    "Tool output preview is unreadable or processes too much text")
+        try require(block.toolOutput == log, "Preview changed the full tool output")
+    }
+
+    private static func testJSONLineDecoding() throws {
+        let decoder = JSONDecoder()
+        let body = #"{"id":"007","values":[true,1,1.5,null,"你好",{"n":9007199254740993}]}"#
+        let expected: [String: JSONValue] = [
+            "id": .string("007"),
+            "values": .array([.bool(true), .int(1), .double(1.5), .null, .string("你好"),
+                              .object(["n": .int(9_007_199_254_740_993)])]),
+        ]
+        try require(JSONValue.decodeObject(from: body, using: decoder) == expected,
+                    "Stream JSON changed string IDs, flags, numbers, or nested content")
+        try require(JSONValue.decodeObject(from: "\t \(body) \u{00a0}", using: decoder) == expected,
+                    "Padded JSON lines are no longer accepted")
+        try require(JSONValue.decodeObject(from: "[{}]", using: decoder) == nil &&
+                    JSONValue.decodeObject(from: "{\n", using: decoder) == nil,
+                    "Unsupported pipe lines were accepted as messages")
     }
 
     private static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {

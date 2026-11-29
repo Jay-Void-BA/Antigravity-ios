@@ -20,7 +20,8 @@ enum ACPError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notBooted: return "Alpine Linux iSH kernel is not booted."
-        case .agyNotInstalled: return "Antigravity CLI (agy) is not installed inside Alpine Linux."
+        case .agyNotInstalled:
+            return AppLocalized("Antigravity CLI is not installed yet. Open Settings → Antigravity Runtime to download the official binary.")
         case .processStartFailed: return "Failed to launch `agy acp` inside iSH-ARM64."
         case .rpcError(let code, let msg): return "Antigravity ACP error (\(code)): \(msg)"
         case .invalidResponse: return "Invalid JSON-RPC response from `agy acp`."
@@ -114,6 +115,7 @@ final class AntigravityACPClient: ObservableObject {
         guard AntigravityManager.shared.isAgyBinaryPresent else { throw ACPError.agyNotInstalled }
 
         let proc = ISHInteractiveProcess()
+        // Omitting --agent lets agy create sessions with its built-in agent.
         var args = ["acp"]
         if AppSettings.shared.autoSkipPermissions {
             args.append("--dangerously-skip-permissions")
@@ -453,10 +455,9 @@ final class AntigravityACPClient: ObservableObject {
     // MARK: - Incoming Stream Handling
 
     private func handleOutputLine(_ line: String, isStdErr: Bool) {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-
         if isStdErr {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
             lastStderr = trimmed
             eventSubject.send(.stderrLine(trimmed))
             // Detect OAuth URL printed on stderr if BROWSER shim didn't trigger
@@ -466,12 +467,7 @@ final class AntigravityACPClient: ObservableObject {
             return
         }
 
-        guard trimmed.hasPrefix("{"),
-              let data = trimmed.data(using: .utf8),
-              let json = try? decoder.decode(JSONValue.self, from: data),
-              let root = json.objectValue else {
-            return
-        }
+        guard let root = JSONValue.decodeObject(from: line, using: decoder) else { return }
 
         let method = root["method"]?.stringValue
         let hasId = root["id"] != nil

@@ -5,7 +5,6 @@
 //
 
 import Foundation
-import SQLite3
 
 final class RootfsManager {
     static let shared = RootfsManager()
@@ -85,10 +84,6 @@ final class RootfsManager {
               fm.fileExists(atPath: staging.appendingPathComponent("meta.db").path) else {
             throw StreamingZIPExtractor.ArchiveError.invalid
         }
-        try currentArch.write(to: staging.appendingPathComponent(archTagPath.lastPathComponent),
-                              atomically: true, encoding: .utf8)
-        try replaceDirectory(at: rootfsPath, with: staging)
-
         let subdirs = [
             "root/workspace",
             "root/.local/bin",
@@ -97,12 +92,18 @@ final class RootfsManager {
             "var/antigravity/mounts",
             "tmp"
         ]
+        var metadata: [FakefsMetadata.Entry] = []
+        let stagedData = staging.appendingPathComponent("data", isDirectory: true)
         for subdir in subdirs {
-            let dirURL = dataPath.appendingPathComponent(subdir)
-            try? fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
-            ensureParentDirsInMetaDB(for: "/" + subdir)
-            ensureFakefsMetadata(for: "/" + subdir, isDirectory: true, mode: subdir == "tmp" ? 0o041777 : 0o040755)
+            try fm.createDirectory(at: stagedData.appendingPathComponent(subdir), withIntermediateDirectories: true)
+            let path = "/" + subdir
+            metadata.append(contentsOf: Self.parentMetadata(for: path))
+            metadata.append(.init(path: path, mode: subdir == "tmp" ? 0o041777 : 0o040755))
         }
+        try FakefsMetadata.write(metadata, to: staging.appendingPathComponent("meta.db"))
+        try currentArch.write(to: staging.appendingPathComponent(archTagPath.lastPathComponent),
+                              atomically: true, encoding: .utf8)
+        try replaceDirectory(at: rootfsPath, with: staging)
 
         UserDefaults.standard.set(true, forKey: "rootfs.freshInstall")
         progress?(1.0, "Alpine Linux installed")
@@ -181,6 +182,8 @@ final class RootfsManager {
             return
         }
         var count = 0
+        var metadata: [FakefsMetadata.Entry] = []
+        var registeredParents = Set<String>()
         while let fileURL = enumerator.nextObject() as? URL {
             guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
             let relativePath = fileURL.path.replacingOccurrences(of: overlayURL.path, with: "")
@@ -192,13 +195,16 @@ final class RootfsManager {
 
                 let binDirs = ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/usr/local/sbin/"]
                 let posixMode: UInt16 = binDirs.contains(where: { relativePath.hasPrefix($0) }) ? 0o755 : 0o644
-                ensureParentDirsInMetaDB(for: relativePath)
-                ensureFakefsMetadata(for: relativePath, isDirectory: false, mode: 0o100000 | UInt32(posixMode))
+                for parent in Self.parentMetadata(for: relativePath) where registeredParents.insert(parent.path).inserted {
+                    metadata.append(parent)
+                }
+                metadata.append(.init(path: relativePath, mode: 0o100000 | UInt32(posixMode)))
                 count += 1
             } catch {
                 logger.error("Overlay error for \(relativePath): \(error.localizedDescription)")
             }
         }
+        writeMetadata(metadata)
         logger.info("Applied default_mount overlay (\(count) files)")
     }
 
@@ -242,111 +248,37 @@ final class RootfsManager {
 
     // MARK: - Fakefs meta.db SQLite helpers
 
-    private static let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-
-    private func bindPathBlob(_ stmt: OpaquePointer, index: Int32, path: String) {
-        let utf8 = Array(path.utf8)
-        sqlite3_bind_blob(stmt, index, utf8, Int32(utf8.count), Self.SQLITE_TRANSIENT)
-    }
-
     func ensureFakefsMetadata(for linuxPath: String, isDirectory: Bool, mode: UInt32? = nil) {
-        let metaDBPath = rootfsPath.appendingPathComponent("meta.db").path
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(metaDBPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else { return }
-        defer { sqlite3_close(db) }
-
-        let effectiveMode: UInt32 = mode ?? (isDirectory ? 0o040755 : 0o100644)
-        var statBytes = [UInt8](repeating: 0, count: 16)
-        let leMode = effectiveMode.littleEndian
-        withUnsafeBytes(of: leMode) { src in
-            for i in 0..<4 { statBytes[i] = src[i] }
-        }
-
-        var checkStmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT inode FROM paths WHERE path = ?", -1, &checkStmt, nil) == SQLITE_OK,
-              let checkStmt else { return }
-        defer { sqlite3_finalize(checkStmt) }
-
-        bindPathBlob(checkStmt, index: 1, path: linuxPath)
-        if sqlite3_step(checkStmt) == SQLITE_ROW {
-            let existingInode = sqlite3_column_int64(checkStmt, 0)
-            var updateStmt: OpaquePointer?
-            if sqlite3_prepare_v2(db, "UPDATE stats SET stat = ? WHERE inode = ?", -1, &updateStmt, nil) == SQLITE_OK,
-               let updateStmt {
-                sqlite3_bind_blob(updateStmt, 1, statBytes, Int32(statBytes.count), Self.SQLITE_TRANSIENT)
-                sqlite3_bind_int64(updateStmt, 2, existingInode)
-                sqlite3_step(updateStmt)
-                sqlite3_finalize(updateStmt)
-            }
-            return
-        }
-
-        var insertStat: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT INTO stats (stat) VALUES (?)", -1, &insertStat, nil) == SQLITE_OK,
-              let insertStat else { return }
-        defer { sqlite3_finalize(insertStat) }
-        sqlite3_bind_blob(insertStat, 1, statBytes, Int32(statBytes.count), Self.SQLITE_TRANSIENT)
-        guard sqlite3_step(insertStat) == SQLITE_DONE else { return }
-
-        var insertPath: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO paths (path, inode) VALUES (?, last_insert_rowid())", -1, &insertPath, nil) == SQLITE_OK,
-              let insertPath else { return }
-        defer { sqlite3_finalize(insertPath) }
-        bindPathBlob(insertPath, index: 1, path: linuxPath)
-        sqlite3_step(insertPath)
+        writeMetadata([.init(path: linuxPath, mode: mode ?? (isDirectory ? 0o040755 : 0o100644))])
     }
 
     func ensureParentDirsInMetaDB(for linuxPath: String) {
+        writeMetadata(Self.parentMetadata(for: linuxPath))
+    }
+
+    private static func parentMetadata(for linuxPath: String) -> [FakefsMetadata.Entry] {
         var current = (linuxPath as NSString).deletingLastPathComponent
-        var dirs: [String] = []
+        var entries: [FakefsMetadata.Entry] = []
         while current != "/" && !current.isEmpty {
-            dirs.append(current)
+            entries.append(.init(path: current, mode: 0o040755, keepExisting: true))
             current = (current as NSString).deletingLastPathComponent
         }
-        for dir in dirs.reversed() {
-            ensureFakefsMetadata(for: dir, isDirectory: true)
+        return entries.reversed()
+    }
+
+    private func writeMetadata(_ entries: [FakefsMetadata.Entry]) {
+        do {
+            try FakefsMetadata.write(entries, to: rootfsPath.appendingPathComponent("meta.db"))
+        } catch {
+            logger.error("Could not register Linux file metadata: \(error.localizedDescription)")
         }
     }
 
     func removeFakefsPath(_ linuxPath: String) {
-        let metaDBPath = rootfsPath.appendingPathComponent("meta.db").path
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(metaDBPath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db else { return }
-        defer { sqlite3_close(db) }
-
-        var inodes: [Int64] = []
-        let prefix = linuxPath.hasSuffix("/") ? linuxPath : linuxPath + "/"
-        var selectStmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, "SELECT inode FROM paths WHERE path = ? OR substr(path, 1, ?) = ?", -1, &selectStmt, nil) == SQLITE_OK,
-           let selectStmt {
-            bindPathBlob(selectStmt, index: 1, path: linuxPath)
-            sqlite3_bind_int(selectStmt, 2, Int32(Array(prefix.utf8).count))
-            bindPathBlob(selectStmt, index: 3, path: prefix)
-            while sqlite3_step(selectStmt) == SQLITE_ROW {
-                inodes.append(sqlite3_column_int64(selectStmt, 0))
-            }
-            sqlite3_finalize(selectStmt)
-        }
-        guard !inodes.isEmpty else { return }
-
-        var deletePaths: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM paths WHERE path = ? OR substr(path, 1, ?) = ?", -1, &deletePaths, nil) == SQLITE_OK,
-           let deletePaths {
-            bindPathBlob(deletePaths, index: 1, path: linuxPath)
-            sqlite3_bind_int(deletePaths, 2, Int32(Array(prefix.utf8).count))
-            bindPathBlob(deletePaths, index: 3, path: prefix)
-            sqlite3_step(deletePaths)
-            sqlite3_finalize(deletePaths)
-        }
-        var deleteStats: OpaquePointer?
-        if sqlite3_prepare_v2(db, "DELETE FROM stats WHERE inode = ?", -1, &deleteStats, nil) == SQLITE_OK,
-           let deleteStats {
-            for inode in inodes {
-                sqlite3_reset(deleteStats)
-                sqlite3_bind_int64(deleteStats, 1, inode)
-                sqlite3_step(deleteStats)
-            }
-            sqlite3_finalize(deleteStats)
+        do {
+            try FakefsMetadata.remove(linuxPath, from: rootfsPath.appendingPathComponent("meta.db"))
+        } catch {
+            logger.error("Could not remove Linux file metadata: \(error.localizedDescription)")
         }
     }
 
@@ -356,22 +288,20 @@ final class RootfsManager {
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: hostRoot.path, isDirectory: &isDir) else { return }
 
-        ensureParentDirsInMetaDB(for: rootLinux)
-        let rootMode: UInt32? = executablePaths.contains(rootLinux) ? 0o100755 : nil
-        ensureFakefsMetadata(for: rootLinux, isDirectory: isDir.boolValue, mode: rootMode)
-        guard isDir.boolValue else { return }
+        var entries = Self.parentMetadata(for: rootLinux)
+        func append(_ path: String, directory: Bool) {
+            let mode: UInt32 = directory ? 0o040755 : (executablePaths.contains(path) ? 0o100755 : 0o100644)
+            entries.append(.init(path: path, mode: mode))
+        }
+        append(rootLinux, directory: isDir.boolValue)
 
-        var stack: [URL] = [hostRoot]
-        while let dir = stack.popLast() {
-            guard let children = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
-            for child in children {
-                guard let childLinux = linuxPath(forHostURL: child) else { continue }
-                var childIsDir: ObjCBool = false
-                fm.fileExists(atPath: child.path, isDirectory: &childIsDir)
-                let mode: UInt32? = executablePaths.contains(childLinux) ? 0o100755 : nil
-                ensureFakefsMetadata(for: childLinux, isDirectory: childIsDir.boolValue, mode: mode)
-                if childIsDir.boolValue { stack.append(child) }
+        if isDir.boolValue, let enumerator = fm.enumerator(at: hostRoot, includingPropertiesForKeys: [.isDirectoryKey]) {
+            while let child = enumerator.nextObject() as? URL {
+                guard let childLinux = linuxPath(forHostURL: child),
+                      let directory = try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory else { continue }
+                append(childLinux, directory: directory)
             }
         }
+        writeMetadata(entries)
     }
 }

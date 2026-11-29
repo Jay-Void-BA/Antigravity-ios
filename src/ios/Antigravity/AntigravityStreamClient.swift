@@ -24,6 +24,7 @@ final class AntigravityStreamClient {
         let proc = ISHInteractiveProcess()
         activeProcess = proc
 
+        // Omit --agent so fresh conversations use the built-in agent.
         var args = ["-p", prompt, "--output-format", "stream-json"]
         if let cid = conversationId, !cid.isEmpty {
             args.append(contentsOf: ["--conversation", cid])
@@ -43,6 +44,7 @@ final class AntigravityStreamClient {
 
         var didFinish = false
         var stderrLines: [String] = []
+        let decoder = JSONDecoder()
         let env = AntigravityManager.shared.buildExecutionEnvironment()
 
         let ok = proc.start(
@@ -53,16 +55,12 @@ final class AntigravityStreamClient {
             lineCallback: { line, isStdErr in
                 MainActor.assumeIsolated {
                     guard !didFinish else { return }
-                    let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
                     if isStdErr {
-                        stderrLines.append(trimmed)
+                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { stderrLines.append(trimmed) }
                         return
                     }
-                    guard trimmed.hasPrefix("{"),
-                          let data = trimmed.data(using: .utf8),
-                          let json = try? JSONDecoder().decode(JSONValue.self, from: data),
-                          let root = json.objectValue,
+                    guard let root = JSONValue.decodeObject(from: line, using: decoder),
                           let event = root["event"]?.stringValue else { return }
 
                     switch event {

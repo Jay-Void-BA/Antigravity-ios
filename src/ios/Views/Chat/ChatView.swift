@@ -11,13 +11,16 @@ struct ChatView: View {
     @ObservedObject private var manager = AntigravityManager.shared
     @ObservedObject private var acp = AntigravityACPClient.shared
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     @State private var detailToolBlock: ChatBlock?
     @State private var showTerminalSheet = false
     @State private var showFileBrowserSheet = false
     @State private var showTokenUsageSheet = false
+    @State private var showPermissionReview = false
+    @State private var isNearLatest = true
     @State private var showWorkspaceAlert = false
     @State private var workspaceDraft = ""
-    @State private var exportMarkdownText: String?
 
     init(sessionId: String) {
         _vm = ObservedObject(wrappedValue: ChatViewModelStore.shared.viewModel(for: sessionId))
@@ -50,9 +53,12 @@ struct ChatView: View {
                     Button {
                         vm.errorBanner = nil
                     } label: {
-                        Image(systemName: "xmark")
+                        Label("Dismiss Error", systemImage: "xmark")
+                            .labelStyle(.iconOnly)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                 }
                 .padding(.horizontal, 12)
@@ -60,57 +66,13 @@ struct ChatView: View {
                 .background(Color.orange.opacity(0.12))
             }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if vm.messages.isEmpty {
-                            emptyStarterView
-                        } else {
-                            ForEach(vm.messages) { message in
-                                ChatMessageRowView(
-                                    message: message,
-                                    isActiveMessage: vm.isStreaming && message.id == vm.messages.last?.id,
-                                    fontScale: settings.fontScale,
-                                    onTapToolDetail: { block in detailToolBlock = block }
-                                )
-                                .id(message.id)
-                            }
-                        }
-
-                        ForEach(vm.pendingPermissions) { req in
-                            PermissionCardView(request: req) { option in
-                                vm.respondPermission(req, option: option)
-                            }
-                            .id(req.id)
-                        }
-
-                        Color.clear.frame(height: 12).id("__bottom__")
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: vm.messages.count) { _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("__bottom__", anchor: .bottom)
-                    }
-                }
-                .onChange(of: vm.messages.last?.blocks.last?.content.count) { _ in
-                    proxy.scrollTo("__bottom__", anchor: .bottom)
-                }
-                .onChange(of: vm.pendingPermissions.last?.id) { _ in
-                    withAnimation { proxy.scrollTo("__bottom__", anchor: .bottom) }
-                }
-                .onAppear {
-                    if !vm.messages.isEmpty {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo("__bottom__", anchor: .bottom)
-                        }
-                    }
-                }
-            }
+            transcript
 
             Divider()
+            if !vm.pendingPermissions.isEmpty {
+                permissionReviewButton
+                Divider()
+            }
             ChatComposerView(vm: vm)
         }
         .background(ChatColors.background)
@@ -126,19 +88,22 @@ struct ChatView: View {
                         Circle()
                             .fill(acp.isConnected ? Color.green : Color.secondary.opacity(0.5))
                             .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
                         Text(vm.session.workspacePath)
-                            .font(.system(size: 10.5, design: .monospaced))
+                            .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(acp.isConnected ? Text("Connected") : Text("Disconnected"))
             }
 
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
                     showTerminalSheet = true
                 } label: {
-                    Image(systemName: "terminal")
+                    Label("Terminal", systemImage: "terminal").labelStyle(.iconOnly)
                 }
 
                 Menu {
@@ -159,7 +124,10 @@ struct ChatView: View {
                         Label("Token & Context Usage", systemImage: "chart.bar")
                     }
                     Button {
-                        exportMarkdownText = ChatStore.shared.exportMarkdown(for: vm.sessionId)
+                        Task {
+                            let markdown = await ChatStore.shared.exportMarkdown(for: vm.sessionId)
+                            if !markdown.isEmpty { UIPasteboard.general.string = markdown }
+                        }
                     } label: {
                         Label("Copy Conversation Markdown", systemImage: "doc.on.doc")
                     }
@@ -171,7 +139,7 @@ struct ChatView: View {
                         Label("Clear Transcript", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Label("More Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
             }
         }
@@ -180,6 +148,9 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showTokenUsageSheet) {
             TokenUsageSheet(session: vm.session, contextWindow: vm.contextWindow)
+        }
+        .sheet(isPresented: $showPermissionReview) {
+            PermissionReviewSheet(vm: vm)
         }
         .sheet(isPresented: $showFileBrowserSheet) {
             NavigationStack {
@@ -210,12 +181,125 @@ struct ChatView: View {
         } message: {
             Text("Enter a Linux directory path inside Alpine Linux (e.g. /root/workspace).")
         }
-        .onChange(of: exportMarkdownText) { md in
-            if let md, !md.isEmpty {
-                UIPasteboard.general.string = md
-                exportMarkdownText = nil
+    }
+
+    private enum TranscriptPosition: Hashable {
+        case viewport
+        case latest
+    }
+
+    private struct LatestDistanceKey: PreferenceKey {
+        static var defaultValue: CGFloat? { nil }
+
+        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+            value = nextValue() ?? value
+        }
+    }
+
+    private var transcript: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        if vm.messages.isEmpty {
+                            emptyStarterView
+                        } else {
+                            ForEach(vm.messages) { message in
+                                ChatMessageRowView(
+                                    message: message,
+                                    isActiveMessage: vm.isStreaming && message.id == vm.messages.last?.id,
+                                    fontScale: settings.fontScale,
+                                    onTapToolDetail: { detailToolBlock = $0 }
+                                )
+                                .id(message.id)
+                            }
+                        }
+
+                        ForEach(vm.pendingPermissions) { request in
+                            PermissionCardView(request: request) { vm.respondPermission(request, option: $0) }
+                        }
+
+                        Color.clear.frame(height: 12)
+                            .background {
+                                GeometryReader { end in
+                                    Color.clear.preference(
+                                        key: LatestDistanceKey.self,
+                                        value: end.frame(in: .named(TranscriptPosition.viewport)).maxY - viewport.size.height
+                                    )
+                                }
+                            }
+                            .id(TranscriptPosition.latest)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                }
+                .coordinateSpace(name: TranscriptPosition.viewport)
+                .scrollDismissesKeyboard(.interactively)
+                .overlay(alignment: .bottomTrailing) {
+                    if !isNearLatest && !vm.messages.isEmpty {
+                        Button { scrollToLatest(proxy, animated: true) } label: {
+                            Label("Jump to Latest", systemImage: "arrow.down")
+                                .labelStyle(.iconOnly)
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .padding(12)
+                    }
+                }
+                .onPreferenceChange(LatestDistanceKey.self) { [nearLatest = $isNearLatest] distance in
+                    let near = (distance ?? .infinity) <= 72
+                    if nearLatest.wrappedValue != near { nearLatest.wrappedValue = near }
+                }
+                .onChange(of: vm.messages.count) { count in
+                    if count > 0 { scrollToLatest(proxy, animated: true) }
+                }
+                .onChange(of: vm.messages.last?.blocks.last?.content.utf8.count) { _ in
+                    if isNearLatest { scrollToLatest(proxy) }
+                }
+                .onChange(of: vm.pendingPermissions.last?.id) { _ in
+                    if isNearLatest { scrollToLatest(proxy, animated: true) }
+                }
+                .onAppear {
+                    if !vm.messages.isEmpty {
+                        DispatchQueue.main.async { scrollToLatest(proxy) }
+                    }
+                }
             }
         }
+    }
+
+    private func scrollToLatest(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        if animated && !reduceMotion {
+            withAnimation(.easeOut(duration: 0.2)) {
+                proxy.scrollTo(TranscriptPosition.latest, anchor: .bottom)
+            }
+        } else {
+            proxy.scrollTo(TranscriptPosition.latest, anchor: .bottom)
+        }
+    }
+
+    private var permissionReviewButton: some View {
+        Button { showPermissionReview = true } label: {
+            HStack(spacing: 10) {
+                Label("Review Permissions", systemImage: "hand.raised.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                Text(vm.pendingPermissions.count, format: .number)
+                    .font(.caption.monospacedDigit())
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: 44)
+            .padding(.horizontal, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .background(ChatColors.secondaryBg)
     }
 
     private var emptyStarterView: some View {

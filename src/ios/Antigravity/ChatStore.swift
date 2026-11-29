@@ -5,6 +5,9 @@
 
 import Foundation
 import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @MainActor
 final class ChatStore: ObservableObject {
@@ -16,17 +19,22 @@ final class ChatStore: ObservableObject {
     @Published var activeSessionIds: Set<String> = []
     @Published var pendingApprovalSessionIds: Set<String> = []
 
+    let transcriptChanges = PassthroughSubject<Void, Never>()
+    private let conversationSearch = ConversationSearch()
+    private var transcriptRevisions: [String: UInt64] = [:]
+
     private let baseDir: URL
     private let sessionsURL: URL
     private let foldersURL: URL
-    private let transcriptsDir: URL
+    private let transcriptFiles: TranscriptFiles
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         baseDir = appSupport.appendingPathComponent("AntigravityStore", isDirectory: true)
         sessionsURL = baseDir.appendingPathComponent("sessions.json")
         foldersURL = baseDir.appendingPathComponent("folders.json")
-        transcriptsDir = baseDir.appendingPathComponent("transcripts", isDirectory: true)
+        let transcriptsDir = baseDir.appendingPathComponent("transcripts", isDirectory: true)
+        transcriptFiles = TranscriptFiles(directory: transcriptsDir)
         try? FileManager.default.createDirectory(at: transcriptsDir, withIntermediateDirectories: true)
         loadAll()
     }
@@ -116,10 +124,12 @@ final class ChatStore: ObservableObject {
             ChatViewModelStore.shared.removeViewModel(for: id)
             activeSessionIds.remove(id)
             pendingApprovalSessionIds.remove(id)
-            try? FileManager.default.removeItem(at: transcriptURL(for: id))
+            transcriptRevisions.removeValue(forKey: id)
         }
+        transcriptFiles.remove(ids)
         sessions.removeAll { ids.contains($0.id) }
         persistSessions()
+        Task { await conversationSearch.removeSessions(ids) }
     }
 
     // MARK: - Folders CRUD
@@ -154,89 +164,46 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Transcripts
 
-    private func transcriptURL(for sessionId: String) -> URL {
-        transcriptsDir.appendingPathComponent("\(sessionId).json")
-    }
-
     func loadMessages(for sessionId: String) -> [ChatMessage] {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: transcriptURL(for: sessionId)),
-              let transcript = try? decoder.decode(SessionTranscript.self, from: data) else {
-            return []
-        }
-        return transcript.messages
+        guard session(for: sessionId) != nil else { return [] }
+        return transcriptFiles.loadMessages(for: sessionId)
     }
 
     func saveMessages(_ messages: [ChatMessage], for sessionId: String) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let transcript = SessionTranscript(sessionId: sessionId, messages: messages)
-        if let data = try? encoder.encode(transcript) {
-            try? data.write(to: transcriptURL(for: sessionId), options: .atomic)
-        }
-    }
-
-    func exportMarkdown(for sessionId: String) -> String {
-        guard let sess = session(for: sessionId) else { return "" }
-        let msgs = loadMessages(for: sessionId)
-        var lines: [String] = ["# \(sess.title)", "", "- Workspace: `\(sess.workspacePath)`", "- Model: `\(sess.modelId)`", ""]
-        for m in msgs {
-            if m.role == .user {
-                lines.append("## User")
-                lines.append(m.text)
-            } else {
-                lines.append("## Antigravity")
-                for b in m.blocks {
-                    switch b.kind {
-                    case .thinking:
-                        lines.append("<details><summary>Reasoning</summary>\n\n\(b.content)\n</details>")
-                    case .text:
-                        lines.append(b.content)
-                    case .toolCall:
-                        lines.append("> **Tool**: `\(b.toolTitle ?? b.toolName ?? "tool")` (\(b.toolStatus ?? ""))")
-                        if let out = b.toolOutput, !out.isEmpty {
-                            lines.append("```text\n\(out.prefix(2000))\n```")
-                        }
-                    case .info:
-                        lines.append("> \(b.content)")
-                    }
+        guard session(for: sessionId) != nil else { return }
+        transcriptFiles.save(messages, for: sessionId) { [weak self] result in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.session(for: sessionId) != nil else { return }
+                switch result {
+                case .success:
+                    self.transcriptRevisions[sessionId, default: 0] &+= 1
+                    self.transcriptChanges.send(())
+                case .failure:
+                    self.logger.error("Failed to save conversation history")
                 }
             }
-            lines.append("")
         }
-        return lines.joined(separator: "\n")
+        #if canImport(UIKit)
+        // Streaming turns may checkpoint after the scene has already entered the background.
+        if UIApplication.shared.applicationState == .background {
+            flushTranscriptWrites()
+        }
+        #endif
     }
 
-    func search(query: String) -> [(session: ChatSession, snippet: String?)] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return sessions.map { ($0, nil) } }
-        var results: [(ChatSession, String?)] = []
-        for s in sessions {
-            if s.title.lowercased().contains(q) || s.lastMessagePreview.lowercased().contains(q) {
-                results.append((s, nil))
-                continue
-            }
-            let msgs = loadMessages(for: s.id)
-            if let hit = msgs.first(where: {
-                $0.text.lowercased().contains(q) || $0.blocks.contains(where: { $0.content.lowercased().contains(q) })
-            }) {
-                let text = hit.role == .user ? hit.text : hit.blocks.map(\.content).joined(separator: " ")
-                let snippet = extractSnippet(from: text, query: q)
-                results.append((s, snippet))
-            }
-        }
-        return results
+    func flushTranscriptWrites() {
+        transcriptFiles.flush()
     }
 
-    private func extractSnippet(from text: String, query: String) -> String {
-        guard let range = text.lowercased().range(of: query) else {
-            return String(text.prefix(100))
-        }
-        let start = text.index(range.lowerBound, offsetBy: -25, limitedBy: text.startIndex) ?? text.startIndex
-        let end = text.index(range.upperBound, offsetBy: 65, limitedBy: text.endIndex) ?? text.endIndex
-        let prefix = start > text.startIndex ? "..." : ""
-        let suffix = end < text.endIndex ? "..." : ""
-        return prefix + String(text[start..<end]).replacingOccurrences(of: "\n", with: " ") + suffix
+    func exportMarkdown(for sessionId: String) async -> String {
+        guard let session = session(for: sessionId) else { return "" }
+        let markdown = await transcriptFiles.exportMarkdown(for: session)
+        return self.session(for: sessionId) == nil ? "" : markdown
+    }
+
+    func search(query: String) async -> [ConversationSearchHit] {
+        await conversationSearch.search(
+            query: query, sessions: sessions, directory: transcriptFiles.directory, revisions: transcriptRevisions
+        )
     }
 }

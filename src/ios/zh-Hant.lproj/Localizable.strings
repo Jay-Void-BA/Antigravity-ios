@@ -347,3 +347,23 @@
 "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "需要登入帳號。請前往「設定 → Antigravity 帳號」使用 Google 或 Gemini API Key 登入。";
 "Antigravity process exited (code %d)." = "Antigravity 程序已退出（退出碼 %d）。";
 "Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "使用 8 執行緒並發直接從 Google 官方管道下載未修改的官方 Antigravity CLI 至本裝置並進行 SHA-512 驗證。使用需遵守 Google Antigravity 服務條款。";
+
+/* Conversation controls */
+"Add Attachment" = "加入附件";
+"Ask" = "詢問";
+"Chat Options" = "聊天選項";
+"Disconnected" = "未連線";
+"Dismiss Error" = "關閉錯誤提示";
+"Edits" = "編輯";
+"Jump to Latest" = "跳到最新訊息";
+"Mode" = "執行模式";
+"Model and Thinking Level" = "模型與思考層級";
+"More Actions" = "更多操作";
+"No Matching Conversations" = "找不到相符的對話";
+"Remove Attachment" = "移除附件";
+"Review Permissions" = "審核權限要求";
+"Searching conversations…" = "正在搜尋對話…";
+"Send Message" = "傳送訊息";
+"Start Dictation" = "開始語音輸入";
+"Stop Dictation" = "停止語音輸入";
+"Stop Generation" = "停止生成";

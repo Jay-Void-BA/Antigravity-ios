@@ -2,6 +2,7 @@
 
 import Compression
 import Foundation
+import Darwin
 
 enum StreamingZIPExtractor {
     enum ArchiveError: LocalizedError {
@@ -95,11 +96,14 @@ enum StreamingZIPExtractor {
         let metadata = entry.metadata
         let input = UnsafeBufferPointer(rebasing:
             archive[metadata.data_start..<metadata.data_start + metadata.compressed_size])
-        let fm = FileManager.default
-        guard !fm.fileExists(atPath: target.path), fm.createFile(atPath: target.path, contents: nil) else {
-            throw ArchiveError.corruptEntry(entry.path)
+        // Open the new file once. O_EXCL keeps the no-overwrite guarantee
+        // while avoiding a separate existence check and reopen per entry.
+        let descriptor: Int32 = target.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return -1 }
+            return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
         }
-        let file = try FileHandle(forWritingTo: target)
+        guard descriptor >= 0 else { throw ArchiveError.corruptEntry(entry.path) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var shouldClose = true
         defer { if shouldClose { try? file.close() } }
 

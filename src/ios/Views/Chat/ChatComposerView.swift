@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 
 struct ChatComposerView: View {
     @ObservedObject var vm: ChatViewModel
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var speech = SpeechRecognizerManager()
     @FocusState private var isFocused: Bool
 
@@ -32,8 +33,8 @@ struct ChatComposerView: View {
 
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField("Ask Antigravity, type / for commands or @ for files...", text: $vm.inputText, axis: .vertical)
-                        .lineLimit(1...6)
-                        .font(.system(size: 15.5))
+                        .lineLimit(1...(dynamicTypeSize.isAccessibilitySize ? 3 : 6))
+                        .font(.body)
                         .focused($isFocused)
                         .onChange(of: vm.inputText) { newVal in
                             vm.onInputChanged(newVal)
@@ -45,142 +46,9 @@ struct ChatComposerView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
 
-                HStack(spacing: 8) {
-                    // Attach menu
-                    Menu {
-                        Button {
-                            showPhotoPicker = true
-                        } label: {
-                            Label("Photo Library", systemImage: "photo")
-                        }
-                        Button {
-                            showFileImporter = true
-                        } label: {
-                            Label("Attach File", systemImage: "doc")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 30, height: 30)
-                            .background(ChatColors.inputIconBg, in: Circle())
-                    }
-
-                    // Model & Thinking Level Picker
-                    Menu {
-                        Section("Model") {
-                            ForEach(vm.availableModels) { m in
-                                Button {
-                                    vm.changeModel(m.value)
-                                } label: {
-                                    HStack {
-                                        Text(m.name)
-                                        if vm.selectedModel == m.value {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Section("Thinking Level") {
-                            ForEach(vm.availableThoughtLevels) { lvl in
-                                Button {
-                                    vm.changeThoughtLevel(lvl.value)
-                                } label: {
-                                    HStack {
-                                        Text(lvl.name)
-                                        if vm.selectedThoughtLevel == lvl.value {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(shortModelLabel)
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(ChatColors.inputIconBg, in: Capsule())
-                        .foregroundStyle(.primary)
-                    }
-
-                    // Execution Mode Picker
-                    Menu {
-                        ForEach(vm.availableModes) { mode in
-                            Button {
-                                vm.changeMode(mode.id)
-                            } label: {
-                                HStack {
-                                    Text(mode.name)
-                                    if vm.selectedMode == mode.id {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: modeIcon)
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(modeLabel)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(modeTint.opacity(0.14), in: Capsule())
-                        .foregroundStyle(modeTint)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    // Voice Dictation
-                    Button {
-                        if !speech.isRecording { lastTranscriptCount = 0 }
-                        speech.toggleRecording()
-                    } label: {
-                        Image(systemName: speech.isRecording ? "waveform.circle.fill" : "mic")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(speech.isRecording ? .red : .secondary)
-                            .frame(width: 30, height: 30)
-                    }
-                    .buttonStyle(.plain)
-
-                    // Send or Stop Button
-                    if vm.isStreaming {
-                        Button {
-                            vm.stopStreaming()
-                        } label: {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 32, height: 32)
-                                .background(Color.red, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        let canSend = !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !vm.pendingAttachments.isEmpty
-                        Button {
-                            vm.sendMessage()
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(canSend ? Color(UIColor.systemBackground) : Color.secondary)
-                                .frame(width: 32, height: 32)
-                                .background(canSend ? ChatColors.sendButton : ChatColors.sendButtonDisabled, in: Circle())
-                        }
-                        .disabled(!canSend)
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
+                composerActions
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 4)
             }
             .background(ChatColors.inputBg, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(
@@ -236,6 +104,164 @@ struct ChatComposerView: View {
         }
     }
 
+    @ViewBuilder
+    private var composerActions: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            compactActions
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) {
+                    attachmentMenu
+                    modelMenu
+                    modeMenu
+                    Spacer(minLength: 0)
+                    dictationButton
+                    submitButton
+                }
+                compactActions
+            }
+        }
+    }
+
+    private var compactActions: some View {
+        HStack(spacing: 4) {
+            attachmentMenu
+            Menu {
+                Menu("Model") { modelChoices }
+                Menu("Thinking Level") { thoughtChoices }
+                Menu("Mode") { modeChoices }
+            } label: {
+                actionIcon("Chat Options", systemImage: "slider.horizontal.3")
+            }
+            .accessibilityValue(Text(vm.displayNameForModel(vm.selectedModel) + ", " + selectedModeName))
+            Spacer(minLength: 0)
+            dictationButton
+            submitButton
+        }
+    }
+
+    private var attachmentMenu: some View {
+        Menu {
+            Button { showPhotoPicker = true } label: {
+                Label("Photo Library", systemImage: "photo")
+            }
+            Button { showFileImporter = true } label: {
+                Label("Attach File", systemImage: "doc")
+            }
+        } label: {
+            actionIcon("Add Attachment", systemImage: "plus")
+        }
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            Section("Model") { modelChoices }
+            Section("Thinking Level") { thoughtChoices }
+        } label: {
+            choicePill(shortModelLabel, systemImage: "sparkles", tint: .primary, background: ChatColors.inputIconBg)
+        }
+        .accessibilityLabel("Model and Thinking Level")
+        .accessibilityValue(Text(vm.displayNameForModel(vm.selectedModel) + ", " + selectedThoughtName))
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            modeChoices
+        } label: {
+            choicePill(modeLabel, systemImage: modeIcon, tint: modeTint, background: modeTint.opacity(0.14))
+        }
+        .accessibilityLabel("Mode")
+        .accessibilityValue(Text(selectedModeName))
+    }
+
+    private var modelChoices: some View {
+        ForEach(vm.availableModels) { model in
+            Button { vm.changeModel(model.value) } label: {
+                Text(model.name)
+                if vm.selectedModel == model.value { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    private var thoughtChoices: some View {
+        ForEach(vm.availableThoughtLevels) { level in
+            Button { vm.changeThoughtLevel(level.value) } label: {
+                Text(level.name)
+                if vm.selectedThoughtLevel == level.value { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    private var modeChoices: some View {
+        ForEach(vm.availableModes) { mode in
+            Button { vm.changeMode(mode.id) } label: {
+                Text(mode.name)
+                if vm.selectedMode == mode.id { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    private func actionIcon(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(.primary)
+            .frame(width: 32, height: 32)
+            .background(ChatColors.inputIconBg, in: Circle())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func choicePill(_ title: String, systemImage: String, tint: Color, background: Color) -> some View {
+        Label(title, systemImage: systemImage)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(tint)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(background, in: Capsule())
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+    }
+
+    private var dictationButton: some View {
+        Button {
+            if !speech.isRecording { lastTranscriptCount = 0 }
+            speech.toggleRecording()
+        } label: {
+            Image(systemName: speech.isRecording ? "waveform.circle.fill" : "mic")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(speech.isRecording ? Color.red : Color.secondary)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(speech.isRecording ? Text("Stop Dictation") : Text("Start Dictation"))
+    }
+
+    private var submitButton: some View {
+        let isStreaming = vm.isStreaming
+        let canSend = !vm.pendingAttachments.isEmpty || !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let fill = isStreaming ? Color.red : (canSend ? ChatColors.sendButton : ChatColors.sendButtonDisabled)
+        let foreground = isStreaming ? Color.white : (canSend ? ChatColors.background : Color.secondary)
+
+        return Button {
+            if isStreaming { vm.stopStreaming() }
+            else { vm.sendMessage() }
+        } label: {
+            Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(foreground)
+                .frame(width: 34, height: 34)
+                .background(fill, in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(!isStreaming && !canSend)
+        .accessibilityLabel(isStreaming ? Text("Stop Generation") : Text("Send Message"))
+    }
+
     private var attachmentStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
@@ -252,11 +278,14 @@ struct ChatComposerView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Remove Attachment")
+                        .accessibilityValue(Text(att.fileName))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.leading, 10)
                     .background(ChatColors.secondaryBg, in: Capsule())
                 }
             }
@@ -286,8 +315,10 @@ struct ChatComposerView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -315,8 +346,10 @@ struct ChatComposerView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
                 }
             }
         }
@@ -335,11 +368,20 @@ struct ChatComposerView: View {
 
     private var modeLabel: String {
         switch vm.selectedMode {
-        case "accept-edits": return "Edits"
-        case "auto": return "Auto"
-        case "plan": return "Plan"
-        default: return "Ask"
+        case "accept-edits": return AppLocalized("Edits")
+        case "auto": return AppLocalized("Auto")
+        case "plan": return AppLocalized("Plan")
+        case "default": return AppLocalized("Ask")
+        default: return selectedModeName
         }
+    }
+
+    private var selectedModeName: String {
+        vm.availableModes.first(where: { $0.id == vm.selectedMode })?.name ?? vm.selectedMode
+    }
+
+    private var selectedThoughtName: String {
+        vm.availableThoughtLevels.first(where: { $0.value == vm.selectedThoughtLevel })?.name ?? vm.selectedThoughtLevel
     }
 
     private var modeIcon: String {

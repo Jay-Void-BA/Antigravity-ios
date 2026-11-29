@@ -93,8 +93,8 @@ struct ToolCapsuleView: View {
                         .font(.system(size: 13, weight: .medium, design: .monospaced))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    if let output = block.toolOutput, !output.isEmpty {
-                        Text(output.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " "))
+                    if let preview = block.toolOutputPreview {
+                        Text(preview)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)

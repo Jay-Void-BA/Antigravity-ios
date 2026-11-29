@@ -6,6 +6,7 @@ final class ISHInteractiveProcess {
     static var launched: [ISHInteractiveProcess] = []
     private(set) var isRunning = false
     private(set) var sent: [[String: Any]] = []
+    private(set) var executable = ""
     private(set) var arguments: [String] = []
     var acceptsWrites = true
     private var onLine: ((String, Bool) -> Void)?
@@ -16,6 +17,7 @@ final class ISHInteractiveProcess {
         environment: [String: String], lineCallback: @escaping (String, Bool) -> Void,
         exitCallback: @escaping (Int32) -> Void
     ) -> Bool {
+        self.executable = executable
         self.arguments = arguments
         onLine = lineCallback
         onExit = exitCallback
@@ -104,6 +106,7 @@ final class ChatStore {
     static let shared = ChatStore()
     private var sessions: [String: ChatSession] = [:]
     private var transcripts: [String: [ChatMessage]] = [:]
+    private(set) var transcriptSaveCount = 0
     var activeSessionIds: Set<String> = []
     var pendingApprovalSessionIds: Set<String> = []
 
@@ -115,5 +118,8 @@ final class ChatStore {
     func session(for id: String) -> ChatSession? { sessions[id] }
     func updateSession(_ session: ChatSession) { sessions[session.id] = session }
     func loadMessages(for id: String) -> [ChatMessage] { transcripts[id] ?? [] }
-    func saveMessages(_ messages: [ChatMessage], for id: String) { transcripts[id] = messages }
+    func saveMessages(_ messages: [ChatMessage], for id: String) {
+        transcripts[id] = messages
+        transcriptSaveCount += 1
+    }
 }

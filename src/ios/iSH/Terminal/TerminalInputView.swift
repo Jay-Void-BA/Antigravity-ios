@@ -97,15 +97,11 @@ class TerminalKeyInputView: UIView, UITextInput {
     var hasText: Bool { true }
 
     func insertText(_ text: String) {
-        let t0 = TerminalRedrawLog.nowMs()
-        // Stamp the pipeline entry time so the render side can log
-        // end-to-end "keystroke → pixels" latency. Only set if we're not
-        // already tracking an in-flight key (avoids overwriting when the
-        // user mashes keys faster than the render loop).
+        #if DEBUG
         if TerminalRedrawLog.pendingInputAt == nil {
-            TerminalRedrawLog.pendingInputAt = t0
-            TerminalRedrawLog.pendingInputChar = text.replacingOccurrences(of: "\n", with: "\\n")
+            TerminalRedrawLog.pendingInputAt = TerminalRedrawLog.nowMs()
         }
+        #endif
 
         // Clear any remaining marked text state
         _markedText = nil
@@ -120,7 +116,6 @@ class TerminalKeyInputView: UIView, UITextInput {
                 let controlCode = ascii - Character("a").asciiValue! + 1
                 sendBytes([controlCode])
                 onCtrlConsumed?()
-                TerminalRedrawLog.log(String(format: "insertText ctrl='%@' dispatch=%.1fms", text, TerminalRedrawLog.nowMs() - t0))
                 return
             }
             onCtrlConsumed?()
@@ -129,10 +124,6 @@ class TerminalKeyInputView: UIView, UITextInput {
         if let data = text.data(using: .utf8) {
             onInput?(data)
         }
-        TerminalRedrawLog.log(String(format: "insertText '%@' bytes=%d dispatch=%.1fms",
-            text.replacingOccurrences(of: "\n", with: "\\n"),
-            text.utf8.count,
-            TerminalRedrawLog.nowMs() - t0))
     }
 
     func deleteBackward() {

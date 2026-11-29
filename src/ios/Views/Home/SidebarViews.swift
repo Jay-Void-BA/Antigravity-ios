@@ -18,6 +18,8 @@ func sessionCategoryIcon(for category: String) -> (systemName: String, color: Co
 }
 
 struct SessionRowView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     let session: ChatSession
     let isRunning: Bool
     let needsApproval: Bool
@@ -53,31 +55,40 @@ struct SessionRowView: View {
                         .background(.ultraThinMaterial, in: Circle())
                 }
             }
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     if session.pinnedAt != nil {
                         Image(systemName: "pin.fill")
-                            .font(.system(size: 10))
+                            .font(.caption2)
                             .foregroundStyle(.orange)
+                            .accessibilityLabel("Pinned")
                     }
                     Text(session.title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     Spacer(minLength: 4)
-                    Text(relativeTime(session.updatedAt))
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    if !dynamicTypeSize.isAccessibilitySize { timestamp }
                 }
 
                 Text(snippet ?? (session.lastMessagePreview.isEmpty ? session.workspacePath : session.lastMessagePreview))
-                    .font(.system(size: 13))
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                if dynamicTypeSize.isAccessibilitySize { timestamp }
             }
         }
         .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(needsApproval ? Text("Permission Required") : (isRunning ? Text("Working...") : Text("")))
+    }
+
+    private var timestamp: some View {
+        Text(relativeTime(session.updatedAt))
+            .font(.caption2)
+            .foregroundStyle(.secondary)
     }
 
     private func relativeTime(_ date: Date) -> String {
@@ -85,7 +96,7 @@ struct SessionRowView: View {
         if cal.isDateInToday(date) {
             return date.formatted(date: .omitted, time: .shortened)
         } else if cal.isDateInYesterday(date) {
-            return "Yesterday"
+            return AppLocalized("Yesterday")
         }
         return date.formatted(.dateTime.month(.abbreviated).day())
     }

@@ -38,6 +38,7 @@ No remote Mac, SSH server, or jailbreak is required — the Antigravity agent bi
 
 ### Native Antigravity Agent Experience
 - **Latest `agy` Protocol Support**: Connects natively via `agy acp` (JSON-RPC 2.0 over bidirectional stdio) with seamless fallback to `agy --output-format stream-json` or interactive `agy` in the embedded terminal.
+- **New chats use the built-in Antigravity agent** over ACP and Stream-JSON. You can select a custom agent with `/agents` in the terminal. [Agent Manager](https://antigravity.google/docs/cli/commands/agents)
 - **Full Model, Thinking & Mode Controls**: Switch models (including Gemini 4 Neon / Carbon / Hydrogen, Orchestrator, Claude Opus / Sonnet 5.5), adjust reasoning depth (`low` / `medium` / `high` / `xhigh`), and select execution mode (`default` / `accept-edits` / `auto` / `plan`).
 - **Interactive Tool Execution & Approvals**: Collapsible reasoning drawers, live tool-call status pills with full argument/output sheets, and interactive **Allow / Deny** cards for `session/request_permission`.
 - **Rich Composer**: Slash commands (`/`), `@` file path references, photo & document attachments, and on-device speech-to-text dictation.

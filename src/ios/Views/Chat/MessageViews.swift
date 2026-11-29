@@ -6,6 +6,8 @@
 import SwiftUI
 
 struct ChatMessageRowView: View {
+    @ScaledMetric(relativeTo: .body) private var bodySize = 15.5
+
     let message: ChatMessage
     let isActiveMessage: Bool
     let fontScale: Double
@@ -37,7 +39,7 @@ struct ChatMessageRowView: View {
                 }
                 if !message.text.isEmpty {
                     Text(message.text)
-                        .font(.system(size: 15.5 * fontScale))
+                        .font(.system(size: bodySize * fontScale))
                         .foregroundStyle(ChatColors.primaryText)
                         .textSelection(.enabled)
                         .padding(.horizontal, 14)
@@ -94,6 +96,7 @@ struct ChatMessageRowView: View {
                 case .text:
                     if !block.content.isEmpty {
                         MarkdownView(text: block.content, fontScale: fontScale)
+                            .equatable()
                     }
                 case .toolCall:
                     ToolCapsuleView(block: block) {

@@ -347,3 +347,23 @@
 "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key." = "Sign-in required. Open Settings → Antigravity Account to sign in with Google or Gemini API key.";
 "Antigravity process exited (code %d)." = "Antigravity process exited (code %d).";
 "Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service." = "Downloads the unmodified official Google Antigravity CLI directly onto your device using 8 parallel connections with SHA-512 verification. Use is subject to Google Antigravity Terms of Service.";
+
+/* Conversation controls */
+"Add Attachment" = "Add Attachment";
+"Ask" = "Ask";
+"Chat Options" = "Chat Options";
+"Disconnected" = "Disconnected";
+"Dismiss Error" = "Dismiss Error";
+"Edits" = "Edits";
+"Jump to Latest" = "Jump to Latest";
+"Mode" = "Mode";
+"Model and Thinking Level" = "Model and Thinking Level";
+"More Actions" = "More Actions";
+"No Matching Conversations" = "No Matching Conversations";
+"Remove Attachment" = "Remove Attachment";
+"Review Permissions" = "Review Permissions";
+"Searching conversations…" = "Searching conversations…";
+"Send Message" = "Send Message";
+"Start Dictation" = "Start Dictation";
+"Stop Dictation" = "Stop Dictation";
+"Stop Generation" = "Stop Generation";

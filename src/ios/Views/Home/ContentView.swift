@@ -27,6 +27,8 @@ struct ContentView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     @State private var searchText = ""
+    @State private var searchResult: SearchResult?
+    @State private var transcriptRevision: UInt64 = 0
     @State private var activeSheet: ActiveSheet?
     @State private var showTerminal = false
     @State private var browserURL: URL?
@@ -39,6 +41,17 @@ struct ContentView: View {
     @State private var collapsedFolderIds: Set<String> = []
 
     private let isIPad = UIDevice.current.userInterfaceIdiom == .pad
+
+    private struct SearchRequest: Equatable {
+        let query: String
+        let sessions: [ChatSession]
+        let transcriptRevision: UInt64
+    }
+
+    private struct SearchResult {
+        let query: String
+        let hits: [ConversationSearchHit]
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -72,15 +85,14 @@ struct ContentView: View {
         .preferredColorScheme(settings.preferredColorScheme)
         .task {
             NotificationHelper.shared.requestAuthorization()
-            if !manager.isReady {
-                try? await manager.bootEnvironment()
-            }
+            try? await manager.ensureEnvironmentReady()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .inactive {
                 ChatViewModelStore.shared.checkpointAllActive()
             } else if phase == .background {
                 ChatViewModelStore.shared.checkpointAllActive()
+                store.flushTranscriptWrites()
                 if ISHKernel.shared.isBooted && settings.backgroundGovernorEnabled {
                     ISHKernel.shared.beginBackgroundCPUGovernor()
                 }
@@ -143,7 +155,12 @@ struct ContentView: View {
     // MARK: - Sidebar
 
     private func sidebarContent(isSplit: Bool) -> some View {
-        ZStack(alignment: .bottom) {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searchRequest = query.isEmpty ? nil : SearchRequest(
+            query: query, sessions: store.sessions, transcriptRevision: transcriptRevision
+        )
+
+        return ZStack(alignment: .bottom) {
             List {
                 // Status / Runtime Install / Auth Banner
                 if manager.isUpdatingAgy {
@@ -239,7 +256,7 @@ struct ContentView: View {
                                 .foregroundStyle(.red)
                             Text(err).font(.caption).foregroundStyle(.secondary)
                             Button("Retry Boot") {
-                                Task { try? await manager.bootEnvironment() }
+                                Task { try? await manager.ensureEnvironmentReady() }
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
@@ -264,13 +281,8 @@ struct ContentView: View {
                     .listRowBackground(Color.clear)
                 }
 
-                if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    let hits = store.search(query: searchText)
-                    Section("Search Results (\(hits.count))") {
-                        ForEach(hits, id: \.session.id) { hit in
-                            sessionRowLink(hit.session, snippet: hit.snippet, isSplit: isSplit)
-                        }
-                    }
+                if !query.isEmpty {
+                    searchSection(query: query, isSplit: isSplit)
                 } else {
                     // Pinned
                     let pinned = store.sessions.filter { $0.pinnedAt != nil }
@@ -281,8 +293,9 @@ struct ContentView: View {
                     }
 
                     // Folders
+                    let sessionsByFolder = Dictionary(grouping: store.sessions, by: \.folderId)
                     ForEach(store.folders) { folder in
-                        let members = store.sessions.filter { $0.folderId == folder.id }
+                        let members = sessionsByFolder[folder.id] ?? []
                         Section {
                             if !collapsedFolderIds.contains(folder.id) {
                                 ForEach(members) { s in sessionRowLink(s, isSplit: isSplit) }
@@ -343,7 +356,17 @@ struct ContentView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $searchText, prompt: "Search conversations")
+            .searchable(
+                text: $searchText,
+                placement: isSplit ? .sidebar : .navigationBarDrawer(displayMode: .automatic),
+                prompt: "Search conversations"
+            )
+            .task(id: searchRequest) { await refreshSearch(query: query) }
+            .onReceive(store.transcriptChanges) { _ in
+                if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    transcriptRevision &+= 1
+                }
+            }
 
             DraggableFABCluster(
                 onLeft: $settings.fabOnLeft,
@@ -357,14 +380,14 @@ struct ContentView: View {
                 Button {
                     activeSheet = .settings
                 } label: {
-                    Image(systemName: "gearshape")
+                    Label("Settings", systemImage: "gearshape").labelStyle(.iconOnly)
                 }
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
+                Button { createAndOpenNewChat(isSplit: isSplit) } label: {
+                    Label("New Chat", systemImage: "square.and.pencil").labelStyle(.iconOnly)
+                }
                 Menu {
-                    Button { createAndOpenNewChat(isSplit: isSplit) } label: {
-                        Label("New Chat", systemImage: "square.and.pencil")
-                    }
                     Button { showNewFolderAlert = true } label: {
                         Label("New Folder", systemImage: "folder.badge.plus")
                     }
@@ -379,10 +402,51 @@ struct ContentView: View {
                         Label("Rootfs Management", systemImage: "shippingbox")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Label("More Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func searchSection(query: String, isSplit: Bool) -> some View {
+        if let searchResult, searchResult.query == query {
+            let sessions = Dictionary(store.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let hits = searchResult.hits.filter { sessions[$0.id] != nil }
+            Section("Search Results (\(hits.count))") {
+                if hits.isEmpty {
+                    Label("No Matching Conversations", systemImage: "magnifyingglass")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(hits) { hit in
+                        if let session = sessions[hit.id] {
+                            sessionRowLink(session, snippet: hit.snippet, isSplit: isSplit)
+                        }
+                    }
+                }
+            }
+        } else {
+            Section {
+                ProgressView("Searching conversations…")
+            }
+        }
+    }
+
+    private func refreshSearch(query: String) async {
+        guard !query.isEmpty else {
+            searchResult = nil
+            return
+        }
+        if searchResult?.query != query {
+            do {
+                try await Task.sleep(nanoseconds: 180_000_000)
+            } catch {
+                return
+            }
+        }
+        let hits = await store.search(query: query)
+        guard !Task.isCancelled, searchText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+        searchResult = SearchResult(query: query, hits: hits)
     }
 
     private func quickTile(title: String, subtitle: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
@@ -463,7 +527,10 @@ struct ContentView: View {
                 }
             }
             Button {
-                UIPasteboard.general.string = store.exportMarkdown(for: session.id)
+                Task {
+                    let markdown = await store.exportMarkdown(for: session.id)
+                    if !markdown.isEmpty { UIPasteboard.general.string = markdown }
+                }
             } label: {
                 Label("Copy Markdown", systemImage: "doc.on.doc")
             }

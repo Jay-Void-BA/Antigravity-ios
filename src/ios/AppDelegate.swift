@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
+        ChatViewModelStore.shared.checkpointAllActive()
+        ChatStore.shared.flushTranscriptWrites()
         AntigravityACPClient.shared.stop()
     }
 }

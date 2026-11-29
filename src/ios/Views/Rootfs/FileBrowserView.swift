@@ -6,21 +6,14 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct FileEntry: Identifiable, Hashable {
-    let id: String
-    let url: URL
-    let name: String
-    let isDirectory: Bool
-    let size: Int64
-    let modified: Date
-}
-
 struct FileBrowserView: View {
     let rootPath: URL
     let rootLabel: String
     @State private var currentDir: URL
     @State private var entries: [FileEntry] = []
     @State private var showHidden = false
+    @State private var reloadVersion: UInt64 = 0
+    @State private var displayedListing: ListingRequest?
     @State private var editingFile: FileEntry?
     @State private var showNewFolderAlert = false
     @State private var newItemName = ""
@@ -29,6 +22,16 @@ struct FileBrowserView: View {
     @State private var shareURL: URL?
     @State private var toastMessage: String?
 
+    private struct ListingRequest: Equatable {
+        let directory: URL
+        let showHidden: Bool
+        let version: UInt64
+    }
+
+    private var listingRequest: ListingRequest {
+        ListingRequest(directory: currentDir, showHidden: showHidden, version: reloadVersion)
+    }
+
     init(rootPath: URL = RootfsManager.shared.dataPath, initialPath: URL? = nil, rootLabel: String = "/") {
         self.rootPath = rootPath
         self.rootLabel = rootLabel
@@ -36,6 +39,7 @@ struct FileBrowserView: View {
     }
 
     var body: some View {
+        let request = listingRequest
         VStack(spacing: 0) {
             breadcrumbBar
             List {
@@ -49,7 +53,11 @@ struct FileBrowserView: View {
                     }
                 }
 
-                if entries.isEmpty {
+                if displayedListing != request {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                } else if entries.isEmpty {
                     Text("Empty directory")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -133,8 +141,12 @@ struct FileBrowserView: View {
                 }
             }
         }
-        .onAppear { reload() }
-        .onChange(of: showHidden) { _ in reload() }
+        .task(id: request) {
+            let result = await FileBrowserIO.list(in: request.directory, showHidden: request.showHidden)
+            guard !Task.isCancelled, request == listingRequest else { return }
+            entries = result
+            displayedListing = request
+        }
         .sheet(item: $editingFile) { file in
             NavigationStack {
                 FileEditorSheet(fileURL: file.url, fileName: file.name) {
@@ -219,29 +231,7 @@ struct FileBrowserView: View {
     }
 
     private func reload() {
-        let fm = FileManager.default
-        guard let urls = try? fm.contentsOfDirectory(
-            at: currentDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
-            options: showHidden ? [] : [.skipsHiddenFiles]
-        ) else {
-            entries = []
-            return
-        }
-        entries = urls.compactMap { url in
-            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
-            return FileEntry(
-                id: url.path,
-                url: url,
-                name: url.lastPathComponent,
-                isDirectory: vals?.isDirectory ?? false,
-                size: Int64(vals?.fileSize ?? 0),
-                modified: vals?.contentModificationDate ?? .distantPast
-            )
-        }.sorted { a, b in
-            if a.isDirectory != b.isDirectory { return a.isDirectory }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-        }
+        reloadVersion &+= 1
     }
 
     private func deleteEntry(_ entry: FileEntry) {
@@ -279,10 +269,14 @@ private struct FileEditorSheet: View {
 
     @State private var text = ""
     @State private var isBinary = false
+    @State private var isLoading = true
 
     var body: some View {
         Group {
-            if isBinary {
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isBinary {
                 VStack(spacing: 12) {
                     Image(systemName: "doc.fill").font(.largeTitle).foregroundStyle(.secondary)
                     Text("Binary or large file cannot be edited as plain text.")
@@ -306,7 +300,7 @@ private struct FileEditorSheet: View {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Close") { dismiss() }
             }
-            if !isBinary {
+            if !isLoading && !isBinary {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Save") {
                         try? text.write(to: fileURL, atomically: true, encoding: .utf8)
@@ -317,13 +311,16 @@ private struct FileEditorSheet: View {
                 }
             }
         }
-        .onAppear {
-            if let data = try? Data(contentsOf: fileURL), data.count < 2_000_000,
-               let decoded = String(data: data, encoding: .utf8) {
+        .task {
+            guard isLoading else { return }
+            let decoded = await FileBrowserIO.readEditableText(at: fileURL)
+            guard !Task.isCancelled else { return }
+            if let decoded {
                 text = decoded
             } else {
                 isBinary = true
             }
+            isLoading = false
         }
     }
 }

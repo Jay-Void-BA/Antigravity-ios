@@ -10,6 +10,7 @@ struct DraggableFABCluster: View {
     let onNewChat: () -> Void
     let onOpenTerminal: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragX: CGFloat = 0
 
     var body: some View {
@@ -26,7 +27,8 @@ struct DraggableFABCluster: View {
                         .overlay(Circle().stroke(Color.primary.opacity(0.12), lineWidth: 0.7))
                         .shadow(color: .black.opacity(0.12), radius: 8, y: 4)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Terminal")
 
                 Button(action: onNewChat) {
                     Image(systemName: "square.and.pencil")
@@ -40,7 +42,8 @@ struct DraggableFABCluster: View {
                         )
                         .shadow(color: AppSettings.shared.accentChoice.color.opacity(0.35), radius: 10, y: 5)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("New Chat")
             }
             .offset(x: dragX)
             .gesture(
@@ -49,7 +52,7 @@ struct DraggableFABCluster: View {
                         dragX = val.translation.width * 0.45
                     }
                     .onEnded { val in
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75)) {
                             if !onLeft && val.translation.width < -90 { onLeft = true }
                             else if onLeft && val.translation.width > 90 { onLeft = false }
                             dragX = 0

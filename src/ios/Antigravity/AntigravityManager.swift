@@ -74,6 +74,7 @@ final class AntigravityManager: ObservableObject {
 
     @Published var mountedFolders: [MountedFolderEntry] = []
 
+    private var bootTask: Task<Void, Error>?
     private var loginProcess: ISHInteractiveProcess?
     private var updateTask: Task<Void, Never>?
     private var activeSecurityURLs: [UUID: URL] = [:]
@@ -102,21 +103,27 @@ final class AntigravityManager: ObservableObject {
     // MARK: - Boot Pipeline
 
     func ensureEnvironmentReady() async throws {
+        try Task.checkCancellation()
         if isReady && ISHKernel.shared.isBooted { return }
-        if isBooting {
-            for _ in 0..<600 {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                if isReady { return }
-                if !isBooting { break }
+
+        // The app, ACP, headless chat, and sign-in all wait for the same boot result.
+        let startup: Task<Void, Error>
+        if let bootTask {
+            startup = bootTask
+        } else {
+            startup = Task {
+                defer { self.bootTask = nil }
+                try await self.bootEnvironment()
             }
-            if isReady { return }
+            bootTask = startup
         }
-        try await bootEnvironment()
+        try await startup.value
+        try Task.checkCancellation()
     }
 
-    func bootEnvironment() async throws {
-        guard !isBooting else { return }
+    private func bootEnvironment() async throws {
         isBooting = true
+        if isReady { isReady = false }
         bootError = nil
         bootProgress = 0.05
         bootMessage = AppLocalized("Checking Alpine Linux rootfs...")
@@ -126,8 +133,10 @@ final class AntigravityManager: ObservableObject {
             try await Task.detached(priority: .userInitiated) {
                 try RootfsManager.shared.installIfNeeded { frac, status in
                     Task { @MainActor in
-                        AntigravityManager.shared.bootProgress = 0.05 + frac * 0.70
-                        AntigravityManager.shared.bootMessage = status
+                        let manager = AntigravityManager.shared
+                        guard manager.isBooting, manager.bootProgress < 0.78 else { return }
+                        manager.bootProgress = 0.05 + frac * 0.70
+                        manager.bootMessage = status
                     }
                 }
             }.value

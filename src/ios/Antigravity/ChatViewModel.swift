@@ -39,7 +39,7 @@ final class ChatViewModelStore {
     }
 
     func checkpointAllActive() {
-        for vm in cache.values where vm.isStreaming || !vm.messages.isEmpty {
+        for vm in cache.values {
             vm.checkpointNow()
         }
     }
@@ -68,7 +68,9 @@ final class ChatViewModel: ObservableObject {
     private let logger = AppLogger(category: "ChatVM")
 
     @Published var session: ChatSession
-    @Published var messages: [ChatMessage] = []
+    @Published private(set) var messages: [ChatMessage] = [] {
+        didSet { hasUnqueuedTranscriptChanges = true }
+    }
     @Published var inputText: String = ""
     @Published var pendingAttachments: [ChatAttachment] = []
 
@@ -102,9 +104,20 @@ final class ChatViewModel: ObservableObject {
     private var turnTransport: EngineTransportMode?
     private var isStopping = false
     private var activeAssistantMessageId: String?
+    private var hasUnqueuedTranscriptChanges = false
     private var checkpointTask: Task<Void, Never>?
+    private var mentionSearchTask: Task<Void, Never>?
+    private var deltaFlushTask: Task<Void, Never>?
+    private var pendingDeltas: [PendingDelta] = []
+    private var pendingDeltaBytes = 0
     private var needsTranscriptRecap = false
     private var isReloadingSession = false
+
+    private struct PendingDelta {
+        let kind: AssistantBlockKind
+        var content: String
+        let startedAt: Date?
+    }
 
     init(sessionId: String) {
         self.sessionId = sessionId
@@ -115,6 +128,7 @@ final class ChatViewModel: ObservableObject {
         self.selectedThoughtLevel = existing.thoughtLevel
         self.selectedMode = existing.modeId
         self.messages = ChatStore.shared.loadMessages(for: sessionId)
+        self.hasUnqueuedTranscriptChanges = false
 
         subscribeACPEvents()
     }
@@ -130,13 +144,13 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Input Autocomplete (/ slash & @ files)
 
     func onInputChanged(_ text: String) {
+        resetMentionSearch()
         if text.hasPrefix("/"), !text.contains(" "), !text.contains("\n") {
             let query = String(text.dropFirst()).lowercased()
             slashSuggestions = availableSlashCommands.filter {
                 query.isEmpty || $0.name.lowercased().contains(query) || ($0.description?.lowercased().contains(query) ?? false)
             }
             showSlashMenu = !slashSuggestions.isEmpty
-            showMentionMenu = false
             return
         }
         showSlashMenu = false
@@ -148,7 +162,6 @@ final class ChatViewModel: ObservableObject {
                 return
             }
         }
-        showMentionMenu = false
     }
 
     func applySlashCommand(_ cmd: ACPSlashCommand) {
@@ -160,24 +173,56 @@ final class ChatViewModel: ObservableObject {
         if let atRange = inputText.range(of: "@", options: .backwards) {
             inputText = String(inputText[..<atRange.lowerBound]) + "@\(relPath) "
         }
-        showMentionMenu = false
+        resetMentionSearch()
+    }
+
+    private func resetMentionSearch() {
+        mentionSearchTask?.cancel()
+        mentionSearchTask = nil
+        if showMentionMenu { showMentionMenu = false }
     }
 
     private func updateMentionFiles(query: String) {
-        let wsHost = RootfsManager.shared.hostURL(forLinuxPath: session.workspacePath)
-        let q = query.lowercased()
-        var found: [String] = []
-        if let enumerator = FileManager.default.enumerator(at: wsHost, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-            while let url = enumerator.nextObject() as? URL {
-                guard found.count < 25 else { break }
-                let rel = url.path.replacingOccurrences(of: wsHost.path + "/", with: "")
-                if q.isEmpty || rel.lowercased().contains(q) {
-                    found.append(rel)
-                }
+        let directory = RootfsManager.shared.hostURL(forLinuxPath: session.workspacePath)
+        mentionSearchTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 120_000_000)
+            } catch {
+                return
+            }
+            let worker = Task.detached(priority: .userInitiated) {
+                Self.findMentionFiles(in: directory, matching: query)
+            }
+            let found = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.mentionSearchTask = nil
+            self.mentionFiles = found
+            self.showMentionMenu = !found.isEmpty
+        }
+    }
+
+    private nonisolated static func findMentionFiles(in directory: URL, matching query: String) -> [String] {
+        guard !Task.isCancelled else { return [] }
+        let workspace = directory.resolvingSymlinksInPath()
+        guard let enumerator = FileManager.default.enumerator(
+            at: workspace, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        let prefix = workspace.path.hasSuffix("/") ? workspace.path : workspace.path + "/"
+        var matches: [String] = []
+        while !Task.isCancelled, matches.count < 25, let url = enumerator.nextObject() as? URL {
+            let path = url.path
+            guard path.hasPrefix(prefix) else { continue }
+            let relativePath = String(path.dropFirst(prefix.count))
+            if query.isEmpty || relativePath.range(of: query, options: .caseInsensitive) != nil {
+                matches.append(relativePath)
             }
         }
-        mentionFiles = found
-        showMentionMenu = !found.isEmpty
+        return matches
     }
 
     // MARK: - Sending Messages
@@ -193,7 +238,7 @@ final class ChatViewModel: ObservableObject {
         inputText = ""
         pendingAttachments = []
         showSlashMenu = false
-        showMentionMenu = false
+        resetMentionSearch()
 
         // Local shortcut commands
         if clearsTranscript {
@@ -201,7 +246,7 @@ final class ChatViewModel: ObservableObject {
             messages.removeAll()
             acpSessionId = nil
             session.acpSessionId = nil
-            ChatStore.shared.saveMessages(messages, for: sessionId)
+            checkpointNow()
             ChatStore.shared.updateSession(session)
             return
         }
@@ -221,7 +266,7 @@ final class ChatViewModel: ObservableObject {
         )
         activeAssistantMessageId = assistantMsg.id
         messages.append(assistantMsg)
-        ChatStore.shared.saveMessages(messages, for: sessionId)
+        checkpointNow()
 
         isStreaming = true
         ChatStore.shared.activeSessionIds.insert(sessionId)
@@ -264,11 +309,6 @@ final class ChatViewModel: ObservableObject {
 
     private func ensureACPSession() async throws -> String {
         try Task.checkCancellation()
-        guard AntigravityManager.shared.isAgyBinaryPresent else {
-            throw NSError(domain: "Antigravity", code: 404, userInfo: [
-                NSLocalizedDescriptionKey: AppLocalized("Antigravity CLI is not installed yet. Open Settings → Antigravity Runtime to download the official binary.")
-            ])
-        }
         let client = AntigravityACPClient.shared
         if !client.isConnected {
             isConnecting = true
@@ -347,9 +387,31 @@ final class ChatViewModel: ObservableObject {
         return lines.joined(separator: "\n") + "\n\n"
     }
 
+    private struct PromptAttachments: Sendable {
+        var images: [(mimeType: String, base64Data: String)] = []
+        var embeddedFiles: [(uri: String, text: String)] = []
+    }
+
+    private nonisolated static func prepareAttachments(_ attachments: [ChatAttachment]) async throws -> PromptAttachments {
+        var prepared = PromptAttachments()
+        for attachment in attachments {
+            try Task.checkCancellation()
+            let url = URL(fileURLWithPath: attachment.localPath)
+            guard let data = try? Data(contentsOf: url) else { continue }
+            if attachment.isImage {
+                prepared.images.append((attachment.mimeType, data.base64EncodedString()))
+            } else if let text = String(data: data, encoding: .utf8) {
+                prepared.embeddedFiles.append(("file://\(attachment.fileName)", text))
+            }
+        }
+        return prepared
+    }
+
     private func runACPTurn(id: UUID, prompt: String, attachments: [ChatAttachment]) async {
         do {
             let sid = try await ensureACPSession()
+            let prepared = attachments.isEmpty ? PromptAttachments() : try await Self.prepareAttachments(attachments)
+            try Task.checkCancellation()
 
             var effectivePrompt = prompt
             if needsTranscriptRecap {
@@ -359,24 +421,11 @@ final class ChatViewModel: ObservableObject {
                 }
             }
 
-            // Build image & embedded file blocks
-            var images: [(String, String)] = []
-            var embeddedFiles: [(String, String)] = []
-            for att in attachments {
-                let url = URL(fileURLWithPath: att.localPath)
-                guard let data = try? Data(contentsOf: url) else { continue }
-                if att.isImage {
-                    images.append((att.mimeType, data.base64EncodedString()))
-                } else if let text = String(data: data, encoding: .utf8) {
-                    embeddedFiles.append(("file://\(att.fileName)", text))
-                }
-            }
-
             let result = try await AntigravityACPClient.shared.sendPrompt(
                 sessionId: sid,
                 text: effectivePrompt,
-                images: images,
-                embeddedFiles: embeddedFiles
+                images: prepared.images,
+                embeddedFiles: prepared.embeddedFiles
             )
             guard turnId == id else { return }
             recordUsage(result.usage)
@@ -420,7 +469,7 @@ final class ChatViewModel: ObservableObject {
             },
             onTextDelta: { [weak self] delta in
                 guard let self, self.turnId == id else { return }
-                self.appendTextDelta(delta)
+                self.enqueueDelta(delta, kind: .text)
             },
             onToolStep: { [weak self] payload in
                 guard let self, self.turnId == id else { return }
@@ -482,6 +531,7 @@ final class ChatViewModel: ObservableObject {
         acpSessionId = nil
         session.acpSessionId = nil
         ChatStore.shared.updateSession(session)
+        onInputChanged(inputText)
     }
 
     // MARK: - Permission Approvals
@@ -517,11 +567,11 @@ final class ChatViewModel: ObservableObject {
         switch event {
         case .textDelta(let sid, let text):
             guard isCurrentACPPrompt(sid) else { return }
-            appendTextDelta(text)
+            enqueueDelta(text, kind: .text)
 
         case .thoughtDelta(let sid, let text):
             guard isCurrentACPPrompt(sid) else { return }
-            appendThoughtDelta(text)
+            enqueueDelta(text, kind: .thinking)
 
         case .toolCall(let sid, let payload), .toolCallUpdate(let sid, let payload):
             guard isCurrentACPPrompt(sid) else { return }
@@ -530,6 +580,7 @@ final class ChatViewModel: ObservableObject {
         case .permissionRequest(let req):
             guard isCurrentACPPrompt(req.sessionId) else { return }
             if !pendingPermissions.contains(where: { $0.id == req.id }) {
+                flushPendingDeltas()
                 pendingPermissions.append(req)
                 ChatStore.shared.pendingApprovalSessionIds.insert(sessionId)
             }
@@ -568,8 +619,11 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Checkpoint Persistence
 
     func checkpointNow() {
+        flushPendingDeltas()
         checkpointTask?.cancel()
         checkpointTask = nil
+        guard hasUnqueuedTranscriptChanges else { return }
+        hasUnqueuedTranscriptChanges = false
         ChatStore.shared.saveMessages(messages, for: sessionId)
     }
 
@@ -578,8 +632,7 @@ final class ChatViewModel: ObservableObject {
         checkpointTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard let self, !Task.isCancelled else { return }
-            self.checkpointTask = nil
-            ChatStore.shared.saveMessages(self.messages, for: self.sessionId)
+            self.checkpointNow()
         }
     }
 
@@ -591,27 +644,50 @@ final class ChatViewModel: ObservableObject {
         return messages.lastIndex { $0.id == id }
     }
 
-    private func appendTextDelta(_ delta: String) {
-        guard let idx = activeMessageIndex() else { return }
-        if let last = messages[idx].blocks.last, last.kind == .text {
-            messages[idx].blocks[messages[idx].blocks.count - 1].content += delta
+    private func enqueueDelta(_ delta: String, kind: AssistantBlockKind) {
+        guard activeAssistantMessageId != nil, !delta.isEmpty else { return }
+        if let index = pendingDeltas.indices.last, pendingDeltas[index].kind == kind {
+            pendingDeltas[index].content.append(delta)
         } else {
-            messages[idx].blocks.append(ChatBlock(kind: .text, content: delta))
+            pendingDeltas.append(PendingDelta(kind: kind, content: delta, startedAt: kind == .thinking ? Date() : nil))
         }
-        scheduleCheckpointSave()
+        pendingDeltaBytes += delta.utf8.count
+
+        // A burst can arrive in one callback before the main actor can run the timer.
+        if pendingDeltaBytes >= 64 * 1024 {
+            flushPendingDeltas()
+        } else if deltaFlushTask == nil {
+            deltaFlushTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 32_000_000)
+                guard !Task.isCancelled else { return }
+                self?.flushPendingDeltas()
+            }
+        }
     }
 
-    private func appendThoughtDelta(_ delta: String) {
+    private func flushPendingDeltas() {
+        deltaFlushTask?.cancel()
+        deltaFlushTask = nil
+        guard !pendingDeltas.isEmpty else { return }
+        let deltas = pendingDeltas
+        pendingDeltas.removeAll()
+        pendingDeltaBytes = 0
+
         guard let idx = activeMessageIndex() else { return }
-        if let last = messages[idx].blocks.last, last.kind == .thinking {
-            messages[idx].blocks[messages[idx].blocks.count - 1].content += delta
-        } else {
-            messages[idx].blocks.append(ChatBlock(kind: .thinking, content: delta, startedAt: Date()))
+        var blocks = messages[idx].blocks
+        for delta in deltas {
+            if let last = blocks.indices.last, blocks[last].kind == delta.kind {
+                blocks[last].content.append(delta.content)
+            } else {
+                blocks.append(ChatBlock(kind: delta.kind, content: delta.content, startedAt: delta.startedAt))
+            }
         }
+        messages[idx].blocks = blocks
         scheduleCheckpointSave()
     }
 
     private func upsertToolCall(_ payload: ACPToolCallPayload) {
+        flushPendingDeltas()
         guard let idx = activeMessageIndex() else { return }
         if let bIdx = messages[idx].blocks.lastIndex(where: { $0.kind == .toolCall && $0.toolCallId == payload.toolCallId }) {
             var block = messages[idx].blocks[bIdx]
@@ -663,6 +739,7 @@ final class ChatViewModel: ObservableObject {
     }
 
     private func finishTurn(error: String?, cancelled: Bool = false) {
+        flushPendingDeltas()
         turnId = nil
         turnTransport = nil
         turnTask = nil

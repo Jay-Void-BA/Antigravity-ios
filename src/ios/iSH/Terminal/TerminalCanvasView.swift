@@ -87,26 +87,19 @@ struct TerminalCanvasView: UIViewRepresentable {
     }
 }
 
-/// Scoped logger for diagnosing terminal flicker/redraw. Remove once the
-/// flicker investigation is done.
+/// Timing for terminal redraw diagnostics in debug builds.
 enum TerminalRedrawLog {
+    #if DEBUG
     private static let logger = AppLogger(category: "TerminalRedraw")
-    static func log(_ message: @autoclosure () -> String) {
-        logger.info(message())
-    }
-
-    /// Monotonic ms since process start. Use for pairing events across paths
-    /// without worrying about wall-clock log granularity.
-    static func nowMs() -> Double {
-        CFAbsoluteTimeGetCurrent() * 1000.0
-    }
-
-    /// End-to-end latency probe: set by TerminalKeyInputView.insertText
-    /// when a keystroke enters the pipeline, cleared by terminalDidUpdate
-    /// on the first render that happens afterwards. Exposes the full
-    /// "key pressed → pixels on screen" time, which is what the user feels.
     static var pendingInputAt: Double? = nil
-    static var pendingInputChar: String = ""
+    static func nowMs() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000 }
+    #endif
+
+    static func log(_ message: @autoclosure () -> String) {
+        #if DEBUG
+        logger.debug(message())
+        #endif
+    }
 }
 
 // MARK: - Terminal UITextView (filtered edit menu)
@@ -249,10 +242,6 @@ final class TerminalScrollContainerView: UIView {
     /// Equal to frozenAttr?.length at last render (0 if never committed).
     /// Used to incrementally update textStorage when the cache grows/trims.
     private var committedFrozenLength: Int = 0
-    /// Length of the live tail currently installed in textStorage. Tail
-    /// starts at `committedFrozenLength + connectorNewlineLength` when
-    /// a frozen prefix exists, or 0 otherwise.
-    private var committedTailLength: Int = 0
     /// Whether a frozen connector newline has been inserted. Becomes true
     /// when committedFrozenLength transitions from 0 to >0.
     private var committedHasConnector: Bool = false
@@ -433,31 +422,14 @@ final class TerminalScrollContainerView: UIView {
             return
         }
 
-        let prevVersion = lastRenderedVersion
         lastRenderedVersion = emulator.version
 
         let wasAtBottom = isAtBottom()
 
-        let tStart = TerminalRedrawLog.nowMs()
-        let result = applyIncrementalUpdate()
-        let tEnd = TerminalRedrawLog.nowMs()
-
-        // End-to-end "keystroke → rendered" latency. Consume the pending
-        // marker so the next input starts a fresh measurement.
-        var e2eSuffix = ""
-        if let pressedAt = TerminalRedrawLog.pendingInputAt {
-            let e2e = tEnd - pressedAt
-            e2eSuffix = String(format: " key='%@' e2e=%.1fms",
-                TerminalRedrawLog.pendingInputChar, e2e)
-            TerminalRedrawLog.pendingInputAt = nil
-        }
-
-        TerminalRedrawLog.log(String(format: "terminalDidUpdate v%llu->%llu len=%d build=%.1fms apply=%.1fms total=%.1fms scrollback=%d %@%@",
-            prevVersion, emulator.version, textView.textStorage.length,
-            result.buildMs, result.applyMs, tEnd - tStart,
-            emulator.activeBuffer.scrollback.count,
-            result.path, e2eSuffix))
-
+        #if DEBUG
+        let renderStarted = TerminalRedrawLog.nowMs()
+        #endif
+        applyIncrementalUpdate()
         updateContentLayout()
 
         if wasAtBottom || !hasScrolledToBottomOnce {
@@ -466,6 +438,15 @@ final class TerminalScrollContainerView: UIView {
         }
 
         updateCursorOverlay()
+        #if DEBUG
+        let rendered = TerminalRedrawLog.nowMs()
+        let inputTiming = TerminalRedrawLog.pendingInputAt.map {
+            String(format: " input=%.1fms", rendered - $0)
+        } ?? ""
+        TerminalRedrawLog.pendingInputAt = nil
+        TerminalRedrawLog.log(String(format: "terminalDidUpdate v%llu render=%.1fms%@",
+                                      lastRenderedVersion, rendered - renderStarted, inputTiming))
+        #endif
     }
 
     private func updateContentLayout() {
@@ -533,16 +514,10 @@ final class TerminalScrollContainerView: UIView {
 
     // MARK: - NSAttributedString Building
 
-    struct UpdateResult {
-        var buildMs: Double
-        var applyMs: Double
-        var path: String
-    }
-
     /// Re-run the frozen-cache management and push incremental changes into
     /// textView.textStorage. Avoids the O(document) re-layout cost of
     /// assigning `textView.attributedText = ...`.
-    private func applyIncrementalUpdate() -> UpdateResult {
+    private func applyIncrementalUpdate() {
         let buf = emulator.activeBuffer
         let scrollbackCount = buf.scrollback.count
 
@@ -573,7 +548,7 @@ final class TerminalScrollContainerView: UIView {
             if frozenCount <= 0 {
                 frozenAttr = nil
                 frozenCount = 0
-                // Falls through; committed state synced below.
+                wholesaleInvalidated = true
             }
         }
 
@@ -597,7 +572,6 @@ final class TerminalScrollContainerView: UIView {
 
         // Extend cache (build new suffix portion that will be spliced into
         // textStorage AND the cache).
-        let tBuild0 = TerminalRedrawLog.nowMs()
         var frozenAppendString: NSAttributedString? = nil
         if desiredFrozen > frozenCount {
             let newSuffix = buildRange(
@@ -620,13 +594,9 @@ final class TerminalScrollContainerView: UIView {
             : []
         let tailLines = tailScrollback + buf.grid
         let tail = buildRange(lines: tailLines, trailingNewline: false)
-        let tBuild1 = TerminalRedrawLog.nowMs()
 
         // --- Apply to textStorage.
         let storage = textView.textStorage
-        let tApply0 = TerminalRedrawLog.nowMs()
-        var path: String
-
         storage.beginEditing()
         defer {
             storage.endEditing()
@@ -643,36 +613,18 @@ final class TerminalScrollContainerView: UIView {
             storage.setAttributedString(all)
             committedFrozenLength = frozenAttr?.length ?? 0
             committedHasConnector = committedFrozenLength > 0
-            committedTailLength = tail.length
-            path = "wholesale"
         } else {
             // Incremental mutations.
-            var mutations: [String] = []
 
-            // 1. Drop leading chars if front-trimmed.
+            // Drop leading chars if front-trimmed.
             if trimLeadingChars > 0 {
                 let dropRange = NSRange(location: 0, length: min(trimLeadingChars, storage.length))
                 storage.deleteCharacters(in: dropRange)
                 committedFrozenLength -= trimLeadingChars
                 if committedFrozenLength < 0 { committedFrozenLength = 0 }
-                mutations.append("trim\(trimLeadingChars)")
             }
 
-            // 2. If frozen cache was fully evicted by trimming but we still
-            // have a committed connector, drop the connector too and reset.
-            if frozenAttr == nil && committedFrozenLength > 0 {
-                // Evicted via trim; storage now has stale content — redo
-                // as wholesale.
-                storage.setAttributedString(tail)
-                committedFrozenLength = 0
-                committedHasConnector = false
-                committedTailLength = tail.length
-                return UpdateResult(buildMs: tBuild1 - tBuild0,
-                                    applyMs: TerminalRedrawLog.nowMs() - tApply0,
-                                    path: "trim-evict")
-            }
-
-            // 3. Append newly-frozen suffix into storage (before the tail).
+            // Append newly-frozen suffix into storage (before the tail).
             //
             // Layout cases:
             //  - No frozen/connector committed yet: insert [append][\n] at 0;
@@ -693,7 +645,6 @@ final class TerminalScrollContainerView: UIView {
                     storage.insert(combined, at: 0)
                     committedFrozenLength += append.length
                     committedHasConnector = true
-                    mutations.append("append0+\(append.length)")
                 } else {
                     combined.append(newlineAttrString())
                     combined.append(append)
@@ -702,36 +653,24 @@ final class TerminalScrollContainerView: UIView {
                     // committed frozen portion (the old connector slid to
                     // become the new frozen→tail boundary).
                     committedFrozenLength += 1 + append.length
-                    mutations.append("append+\(1 + append.length)")
                 }
             }
 
-            // 4. Replace the tail portion.
+            // Replace the tail portion.
             let tailStart = committedFrozenLength + (committedHasConnector ? 1 : 0)
             let oldTailRange = NSRange(
                 location: tailStart,
                 length: max(0, storage.length - tailStart))
             storage.replaceCharacters(in: oldTailRange, with: tail)
-            committedTailLength = tail.length
-            mutations.append("tail\(tail.length)")
-
-            path = mutations.joined(separator: ",")
         }
-
-        let tApply1 = TerminalRedrawLog.nowMs()
-        return UpdateResult(
-            buildMs: tBuild1 - tBuild0,
-            applyMs: tApply1 - tApply0,
-            path: path)
     }
 
     /// Drop the first `count` newline-delimited lines from a mutable cache
     /// in place. Returns the number of lines actually dropped (may be less
-    /// than requested if the cache has fewer lines). O(length) but runs
-    /// rarely (only when scrollback trims its front).
+    /// than requested if the cache has fewer lines).
     private func trimLeadingLines(from cache: NSMutableAttributedString, count: Int) -> Int {
         guard count > 0, cache.length > 0 else { return 0 }
-        let str = cache.string as NSString
+        let str = cache.mutableString
         var idx = 0
         var dropped = 0
         while dropped < count && idx < str.length {
@@ -772,18 +711,6 @@ final class TerminalScrollContainerView: UIView {
     private static let urlDetector: NSDataDetector? = try? NSDataDetector(
         types: NSTextCheckingResult.CheckingType.link.rawValue)
 
-    /// Characters that can legally appear inside an http(s) URL. Used to
-    /// detect soft-wrap continuations — if the char before a `\n` and the
-    /// char after it are both URL-body chars, the newline is almost
-    /// certainly a terminal soft-wrap splitting one logical URL across
-    /// two grid rows, not a real line break.
-    private static let urlBodyChars: Set<Character> = {
-        var s: Set<Character> = []
-        for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" { s.insert(c) }
-        for c in "-._~:/?#[]@!$&'()*+,;=%" { s.insert(c) }
-        return s
-    }()
-
     /// Scan `str` for http/https URLs and add `.link` attributes in-place.
     /// Soft-wrapped URLs (terminal broke the URL across multiple grid rows)
     /// are reconstructed into one logical string before detection, then the
@@ -795,48 +722,19 @@ final class TerminalScrollContainerView: UIView {
     /// share that coordinate system. No character / grapheme slicing.
     private func addURLLinks(_ str: NSMutableAttributedString) {
         guard let detector = Self.urlDetector, str.length > 0 else { return }
-        let plain = str.string as NSString
-        let count = plain.length
-
-        // Build a compacted NSString that drops newlines flanked by
-        // URL-body chars (soft-wrap signature), plus a parallel index map
-        // so compact[i] corresponds to original offset indexMap[i].
-        let compact = NSMutableString(capacity: count)
-        var indexMap: [Int] = []
-        indexMap.reserveCapacity(count)
-
-        var i = 0
-        while i < count {
-            let ch = plain.character(at: i)
-            if ch == 0x0A /* '\n' */, i > 0, i + 1 < count {
-                let prevU16 = plain.character(at: i - 1)
-                let nextU16 = plain.character(at: i + 1)
-                // URL body chars are all ASCII (≤0x7E).
-                if prevU16 < 0x80, nextU16 < 0x80,
-                   let prevScalar = Unicode.Scalar(prevU16),
-                   let nextScalar = Unicode.Scalar(nextU16),
-                   Self.urlBodyChars.contains(Character(prevScalar)),
-                   Self.urlBodyChars.contains(Character(nextScalar)) {
-                    // Soft-wrap: skip the newline in the compacted stream.
-                    i += 1
-                    continue
-                }
-            }
-            compact.append(plain.substring(with: NSRange(location: i, length: 1)))
-            indexMap.append(i)
-            i += 1
-        }
-
-        let compactRange = NSRange(location: 0, length: compact.length)
-        detector.enumerateMatches(in: compact as String, options: [], range: compactRange) { match, _, _ in
+        let original = str.string
+        let plain = original as NSString
+        let linkText = TerminalLinkText(original)
+        let compactRange = NSRange(location: 0, length: linkText.utf16Count)
+        detector.enumerateMatches(in: linkText.text, options: [], range: compactRange) { match, _, _ in
             guard let match, let url = match.url,
                   let scheme = url.scheme?.lowercased(),
                   scheme == "http" || scheme == "https" else { return }
             let cStart = match.range.location
             let cEnd = cStart + match.range.length
-            guard cStart < indexMap.count, cEnd <= indexMap.count else { return }
-            let origStart = indexMap[cStart]
-            let origEnd = cEnd == indexMap.count ? count : indexMap[cEnd]
+            guard cStart < linkText.utf16Count, cEnd <= linkText.utf16Count else { return }
+            let origStart = linkText.originalOffset(for: cStart)
+            let origEnd = linkText.originalOffset(for: cEnd)
 
             // Apply `.link` to the contiguous original range, skipping any
             // soft-wrap newlines that sit inside it (attaching `.link` to

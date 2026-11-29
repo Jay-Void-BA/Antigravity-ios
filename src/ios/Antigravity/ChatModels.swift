@@ -12,7 +12,7 @@ struct ChatFolder: Identifiable, Codable, Equatable, Hashable {
     var createdAt: Date = Date()
 }
 
-struct ChatAttachment: Identifiable, Codable, Equatable {
+struct ChatAttachment: Identifiable, Codable, Equatable, Sendable {
     var id: String = UUID().uuidString
     var fileName: String
     var mimeType: String
@@ -20,14 +20,14 @@ struct ChatAttachment: Identifiable, Codable, Equatable {
     var isImage: Bool
 }
 
-enum AssistantBlockKind: String, Codable, Equatable {
+enum AssistantBlockKind: String, Codable, Equatable, Sendable {
     case text
     case thinking
     case toolCall
     case info
 }
 
-struct ChatBlock: Identifiable, Codable, Equatable {
+struct ChatBlock: Identifiable, Codable, Equatable, Sendable {
     var id: String = UUID().uuidString
     var kind: AssistantBlockKind
     var content: String = ""
@@ -44,14 +44,21 @@ struct ChatBlock: Identifiable, Codable, Equatable {
     var diffNewText: String?
     var startedAt: Date?
     var finishedAt: Date?
+
+    var toolOutputPreview: String? {
+        guard let toolOutput, !toolOutput.isEmpty else { return nil }
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        let prefix = toolOutput.unicodeScalars.drop(while: { whitespace.contains($0) }).prefix(512)
+        return String(prefix).trimmingCharacters(in: whitespace).replacingOccurrences(of: "\n", with: " ")
+    }
 }
 
-enum ChatRole: String, Codable, Equatable {
+enum ChatRole: String, Codable, Equatable, Sendable {
     case user
     case assistant
 }
 
-struct ChatMessage: Identifiable, Codable, Equatable {
+struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     var id: String = UUID().uuidString
     var role: ChatRole
     var text: String = ""
@@ -62,7 +69,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var modelLabel: String?
 }
 
-struct ChatSession: Identifiable, Codable, Equatable {
+struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     var id: String = UUID().uuidString
     var acpSessionId: String?
     var title: String = "New Conversation"

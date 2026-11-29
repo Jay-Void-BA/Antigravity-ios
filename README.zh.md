@@ -12,6 +12,7 @@
 
 - **原生 SwiftUI 前端**：支持 iPad 分栏与 iPhone 导航布局、悬浮快捷按钮（新建会话 / 终端）、Markdown 代码块渲染、折叠思考过程、工具调用胶囊与审批卡片、`/` 命令与 `@` 路径引用、图片/文档附件与语音听写。
 - **Antigravity 协议引擎**：原生对接最新 `agy acp`（基于 stdio 的双向 JSON-RPC 2.0 协议），并支持 `agy --output-format stream-json` 无头模式回退与终端内直接运行交互式 `agy`。
+- ACP 和 Stream-JSON 的新会话**默认使用官方内置 Agent**。需要自定义 Agent 时，可在终端输入 `/agents` 主动选择。 [Agent 管理](https://antigravity.google/docs/cli/commands/agents)
 - **OpenMinis/ish-arm64 后端**：内置 Alpine Linux 3.24 `aarch64` fakefs、AOJIT 加速、动态内存上限与 Jetsam 监控、温控 fork 限流、后台闭环 CPU 调速器与沙盒化 Unix Socket / DNS 挂载。
 - **完整保留 OpenMinis 本地 Linux 工具能力**：
   - 全功能交互式 Alpine Linux 终端（支持中文 IME、快捷键栏、物理键盘 Ctrl/Alt 组合键、链接点击跳转）

@@ -127,14 +127,13 @@
     close(outPipe[1]);
     close(errPipe[1]);
 
-    // Build exec target: when workingDirectory is specified, wrap with /bin/sh -c 'cd "$1" && shift && exec "$@"'
-    // so `exec` replaces sh in the exact same PID while respecting cwd cleanly.
+    // Keep the same PID and only spawn mkdir for a directory that needs creating.
     NSString *launchExec = executable;
     NSMutableArray<NSString *> *launchArgs = [NSMutableArray array];
     if (workingDirectory.length > 0) {
         launchExec = @"/bin/sh";
         [launchArgs addObjectsFromArray:@[
-            @"/bin/sh", @"-c", @"mkdir -p \"$1\" 2>/dev/null; cd \"$1\" && shift && exec \"$@\"",
+            @"/bin/sh", @"-c", @"test -d \"$1\" || mkdir -p \"$1\" 2>/dev/null; cd \"$1\" && shift && exec \"$@\"",
             @"--", workingDirectory, executable
         ]];
         if (arguments) [launchArgs addObjectsFromArray:arguments];

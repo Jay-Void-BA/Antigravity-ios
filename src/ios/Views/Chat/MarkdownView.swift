@@ -5,14 +5,21 @@
 
 import SwiftUI
 
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
+    @ScaledMetric(relativeTo: .body) private var bodySize = 15.5
+
     let text: String
     var fontScale: Double = 1.0
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.text == rhs.text && lhs.fontScale == rhs.fontScale
+    }
+
     var body: some View {
+        let blocks = MarkdownBlock.parse(text)
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(parseSegments(text).enumerated()), id: \.offset) { _, segment in
-                switch segment {
+            ForEach(blocks.indices, id: \.self) { index in
+                switch blocks[index] {
                 case .prose(let md):
                     proseBlock(md)
                 case .code(let lang, let code):
@@ -42,7 +49,7 @@ struct MarkdownView: View {
     @ViewBuilder
     private func proseBlock(_ md: String) -> some View {
         Text(inlineAttributed(md))
-            .font(.system(size: 15.5 * fontScale))
+            .font(.system(size: bodySize * fontScale))
             .lineSpacing(3.5)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,10 +57,10 @@ struct MarkdownView: View {
 
     private func headingSize(_ level: Int) -> CGFloat {
         switch level {
-        case 1: return 20
-        case 2: return 18
-        case 3: return 16.5
-        default: return 15.5
+        case 1: return bodySize * (20 / 15.5)
+        case 2: return bodySize * (18 / 15.5)
+        case 3: return bodySize * (16.5 / 15.5)
+        default: return bodySize
         }
     }
 
@@ -64,93 +71,20 @@ struct MarkdownView: View {
         )
         return (try? AttributedString(markdown: input, options: options)) ?? AttributedString(input)
     }
-
-    private enum Segment {
-        case prose(String)
-        case code(language: String, content: String)
-        case quote(String)
-        case heading(level: Int, text: String)
-        case divider
-    }
-
-    private func parseSegments(_ raw: String) -> [Segment] {
-        var result: [Segment] = []
-        let lines = raw.components(separatedBy: "\n")
-        var idx = 0
-        var proseBuffer: [String] = []
-
-        func flushProse() {
-            let joined = proseBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !joined.isEmpty { result.append(.prose(joined)) }
-            proseBuffer.removeAll()
-        }
-
-        while idx < lines.count {
-            let line = lines[idx]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") {
-                flushProse()
-                let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                var codeLines: [String] = []
-                idx += 1
-                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[idx])
-                    idx += 1
-                }
-                result.append(.code(language: lang, content: codeLines.joined(separator: "\n")))
-                idx += 1
-                continue
-            }
-
-            if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-                flushProse()
-                result.append(.divider)
-                idx += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix(while: { $0 == "#" })
-                if hashes.count <= 4, trimmed.dropFirst(hashes.count).hasPrefix(" ") {
-                    flushProse()
-                    let title = String(trimmed.dropFirst(hashes.count + 1))
-                    result.append(.heading(level: hashes.count, text: title))
-                    idx += 1
-                    continue
-                }
-            }
-
-            if trimmed.hasPrefix("> ") {
-                flushProse()
-                var qLines: [String] = []
-                while idx < lines.count && lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("> ") {
-                    qLines.append(String(lines[idx].trimmingCharacters(in: .whitespaces).dropFirst(2)))
-                    idx += 1
-                }
-                result.append(.quote(qLines.joined(separator: "\n")))
-                continue
-            }
-
-            proseBuffer.append(line)
-            idx += 1
-        }
-        flushProse()
-        return result
-    }
 }
 
 private struct CodeBlockCard: View {
     let language: String
     let code: String
     let fontScale: Double
+    @ScaledMetric(relativeTo: .callout) private var codeSize = 13.0
     @State private var copied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.caption.monospaced().weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button {
@@ -162,10 +96,12 @@ private struct CodeBlockCard: View {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                         Text(copied ? "Copied" : "Copy")
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(copied ? .green : .secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -173,7 +109,7 @@ private struct CodeBlockCard: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(size: 13 * fontScale, design: .monospaced))
+                    .font(.system(size: codeSize * fontScale, design: .monospaced))
                     .textSelection(.enabled)
                     .padding(12)
             }

@@ -58,13 +58,23 @@ enum JSONValue: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null }
+        else if let s = try? c.decode(String.self) { self = .string(s) }
+        else if let o = try? c.decode([String: JSONValue].self) { self = .object(o) }
         else if let b = try? c.decode(Bool.self) { self = .bool(b) }
         else if let i = try? c.decode(Int64.self) { self = .int(i) }
         else if let d = try? c.decode(Double.self) { self = .double(d) }
-        else if let s = try? c.decode(String.self) { self = .string(s) }
         else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
-        else if let o = try? c.decode([String: JSONValue].self) { self = .object(o) }
         else { self = .null }
+    }
+
+    static func decodeObject(from line: String, using decoder: JSONDecoder) -> [String: JSONValue]? {
+        // The pipe normally delivers a bare JSON object. Only normalize lines
+        // with padding, and decode their root directly as an object.
+        let text = line.utf8.first == 0x7B && line.utf8.last == 0x7D
+            ? line
+            : line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.first == 0x7B else { return nil }
+        return try? decoder.decode([String: JSONValue].self, from: Data(text.utf8))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -170,7 +180,7 @@ struct ACPTierInfo: Codable, Equatable {
     let upgradeUri: String?
 }
 
-struct ACPUsage: Codable, Equatable {
+struct ACPUsage: Codable, Equatable, Sendable {
     var inputTokens: Int = 0
     var outputTokens: Int = 0
     var cachedReadTokens: Int = 0
