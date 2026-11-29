@@ -59,6 +59,9 @@ jobs:
       - name: Test native ZIP extraction and terminal rendering
         run: bash scripts/test-native.sh deps/resources/alpine-rootfs.zip
 
+      - name: Test embedded iSH process launch and output drain
+        run: bash scripts/test-process-bridge.sh
+
       - name: Smoke-test Alpine + Antigravity CLI inside iSH-ARM64
         run: ./scripts/test-guest-agy.sh
 

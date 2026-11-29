@@ -31,6 +31,8 @@ before compiling iOS static libraries and the native macOS rootfs builder:
 7. kernel/futex.c:
    - Use the guest's clock for absolute FUTEX_WAIT_BITSET deadlines to prevent
      timed waits from expiring early and making callers spin.
+8. kernel/calls.h & kernel/exec.c:
+   - Share the guest exec argument limit with the iOS process launchers.
 """
 
 import os
@@ -846,6 +848,29 @@ def patch_futex_deadline_clock(ish_dir: str) -> None:
     )
 
 
+def patch_exec_argument_limit(ish_dir: str) -> None:
+    # Move the limit to the shared header as in OpenMinis/ish-arm64:
+    # https://github.com/OpenMinis/ish-arm64/commit/bc3a9aeb0cf3c0ea8c2c5649800130941e32e60c
+    definition = "#define ARGV_MAX (32 * PAGE_SIZE)"
+    anchor = "int do_execve(const char *file, size_t argc, const char *argv, const char *envp);"
+    replace_once(
+        os.path.join(ish_dir, "kernel", "calls.h"),
+        anchor,
+        f"// Exec argument bytes, including each string's NUL and the final NUL.\n{definition}\n{anchor}",
+        definition,
+        "kernel/calls.h (share exec argument limit)",
+    )
+    includes_end = '#include "tools/ptraceomatic-config.h"\n\n'
+    elf_comment = "// Use architecture-appropriate ELF structures"
+    replace_once(
+        os.path.join(ish_dir, "kernel", "exec.c"),
+        includes_end + "#define ARGV_MAX 32 * PAGE_SIZE\n\n" + elf_comment,
+        includes_end + elf_comment,
+        includes_end + elf_comment,
+        "kernel/exec.c (use shared exec argument limit)",
+    )
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} <path-to-deps/ish>", file=sys.stderr)
@@ -858,6 +883,7 @@ def main() -> None:
     patch_pidfd_and_wait(ish_dir)
     patch_poll_idle_valve(ish_dir)
     patch_futex_deadline_clock(ish_dir)
+    patch_exec_argument_limit(ish_dir)
 
 
 if __name__ == "__main__":

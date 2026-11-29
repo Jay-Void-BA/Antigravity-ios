@@ -5,6 +5,7 @@
 
 #import "ISHInteractiveProcess.h"
 #import "ISHKernel.h"
+#import "ISHProcessArguments.h"
 #import "ISHShellExecutor.h"
 
 #include <poll.h>
@@ -77,6 +78,22 @@
         return NO;
     }
 
+    // Keep the same PID and only spawn mkdir for a directory that needs creating.
+    NSString *launchExec = executable;
+    NSMutableArray<NSString *> *launchArgs = [NSMutableArray array];
+    if (workingDirectory.length > 0) {
+        launchExec = @"/bin/sh";
+        [launchArgs addObjectsFromArray:@[
+            @"/bin/sh", @"-c", @"test -d \"$1\" || mkdir -p \"$1\" 2>/dev/null; cd \"$1\" && shift && exec \"$@\"",
+            @"--", workingDirectory, executable
+        ]];
+    } else {
+        [launchArgs addObject:executable];
+    }
+    if (arguments) [launchArgs addObjectsFromArray:arguments];
+    NSData *argv = ISHPackProcessArguments(launchArgs);
+    if (!argv) return NO;
+
     int inPipe[2] = {-1, -1};
     int outPipe[2] = {-1, -1};
     int errPipe[2] = {-1, -1};
@@ -127,38 +144,6 @@
     close(outPipe[1]);
     close(errPipe[1]);
 
-    // Keep the same PID and only spawn mkdir for a directory that needs creating.
-    NSString *launchExec = executable;
-    NSMutableArray<NSString *> *launchArgs = [NSMutableArray array];
-    if (workingDirectory.length > 0) {
-        launchExec = @"/bin/sh";
-        [launchArgs addObjectsFromArray:@[
-            @"/bin/sh", @"-c", @"test -d \"$1\" || mkdir -p \"$1\" 2>/dev/null; cd \"$1\" && shift && exec \"$@\"",
-            @"--", workingDirectory, executable
-        ]];
-        if (arguments) [launchArgs addObjectsFromArray:arguments];
-    } else {
-        [launchArgs addObject:executable];
-        if (arguments) [launchArgs addObjectsFromArray:arguments];
-    }
-
-    char argv_buf[32768];
-    size_t pos = 0;
-    int exec_argc = 0;
-    for (NSString *arg in launchArgs) {
-        const char *s = arg.UTF8String;
-        size_t len = strlen(s) + 1;
-        if (pos + len >= sizeof(argv_buf) - 1) {
-            current = saved_current;
-            close(inPipe[1]); close(outPipe[0]); close(errPipe[0]);
-            return NO;
-        }
-        memcpy(argv_buf + pos, s, len);
-        pos += len;
-        exec_argc++;
-    }
-    argv_buf[pos] = '\0';
-
     char envp_buf[16384];
     size_t envp_pos = 0;
 #define INTERACTIVE_ENV_APPEND(s) do { \
@@ -191,7 +176,7 @@
     envp_buf[envp_pos] = '\0';
 #undef INTERACTIVE_ENV_APPEND
 
-    int err = do_execve(launchExec.UTF8String, exec_argc, argv_buf, envp_buf);
+    int err = do_execve(launchExec.UTF8String, launchArgs.count, argv.bytes, envp_buf);
     if (err < 0) {
         current = saved_current;
         close(inPipe[1]); close(outPipe[0]); close(errPipe[0]);
@@ -223,11 +208,10 @@
         [weakSelf handleExitWithCode:exitCode];
     }];
 
-    task_start(task);
-    current = saved_current;
-
     [self startReader:_stdoutReadFd isStdErr:NO];
     [self startReader:_stderrReadFd isStdErr:YES];
+    task_start(task);
+    current = saved_current;
     return YES;
 }
 

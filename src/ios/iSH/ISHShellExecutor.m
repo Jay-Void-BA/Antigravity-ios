@@ -6,12 +6,14 @@
 
 #import "ISHShellExecutor.h"
 #import "ISHKernel.h"
+#import "ISHProcessArguments.h"
 
 #include <poll.h>
 #include <stdatomic.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/ioctl.h>
 #include "ish/kernel/init.h"
 #include "ish/kernel/calls.h"
 #include "ish/kernel/task.h"
@@ -39,6 +41,7 @@ static const NSTimeInterval kStaleAge = 7200.0;
 @interface ISHShellExecutionContext : NSObject {
     int _stdoutPipe[2];
     int _stderrPipe[2];
+    int _exitPipe[2];
     _Atomic int32_t _liveReaders;
 }
 @property (nonatomic) int guestPid;
@@ -47,17 +50,20 @@ static const NSTimeInterval kStaleAge = 7200.0;
 @property (nonatomic, copy) ISHShellCompletionCallback completion;
 @property (nonatomic) NSMutableString *stdoutBuffer;
 @property (nonatomic) NSMutableString *stderrBuffer;
-@property (nonatomic) dispatch_semaphore_t waitSemaphore;
+@property (nonatomic, strong, readonly) dispatch_group_t readers;
 @property (nonatomic) ISHShellExecutionResult *result;
 @property (atomic) BOOL isCompleted;
 @property (atomic) BOOL didFinalize;
+@property (atomic) BOOL isDraining;
 
 - (int *)stdoutPipe;
 - (int *)stderrPipe;
+- (int *)exitPipe;
 - (int32_t)liveReaders;
 - (void)retainReader;
 - (int32_t)releaseReader;
 - (BOOL)closePipesIfNoReaders;
+- (void)wakeReaders;
 - (void)cleanup;
 @end
 
@@ -65,6 +71,7 @@ static const NSTimeInterval kStaleAge = 7200.0;
 
 - (int *)stdoutPipe { return _stdoutPipe; }
 - (int *)stderrPipe { return _stderrPipe; }
+- (int *)exitPipe { return _exitPipe; }
 
 - (instancetype)init {
     if ((self = [super init])) {
@@ -72,6 +79,8 @@ static const NSTimeInterval kStaleAge = 7200.0;
         _stderrBuffer = [NSMutableString string];
         _stdoutPipe[0] = _stdoutPipe[1] = -1;
         _stderrPipe[0] = _stderrPipe[1] = -1;
+        _exitPipe[0] = _exitPipe[1] = -1;
+        _readers = dispatch_group_create();
         atomic_init(&_liveReaders, 0);
         _result = [[ISHShellExecutionResult alloc] init];
         _result.error = ISHShellExecutorErrorNone;
@@ -90,10 +99,23 @@ static const NSTimeInterval kStaleAge = 7200.0;
         if (_stdoutPipe[1] >= 0) close(_stdoutPipe[1]);
         if (_stderrPipe[0] >= 0) close(_stderrPipe[0]);
         if (_stderrPipe[1] >= 0) close(_stderrPipe[1]);
+        if (_exitPipe[0] >= 0) close(_exitPipe[0]);
+        if (_exitPipe[1] >= 0) close(_exitPipe[1]);
         _stdoutPipe[0] = _stdoutPipe[1] = -1;
         _stderrPipe[0] = _stderrPipe[1] = -1;
+        _exitPipe[0] = _exitPipe[1] = -1;
     }
     return YES;
+}
+
+- (void)wakeReaders {
+    // Closing the writer wakes both poll calls. Neither reader consumes the signal.
+    @synchronized(self) {
+        if (_exitPipe[1] >= 0) {
+            close(_exitPipe[1]);
+            _exitPipe[1] = -1;
+        }
+    }
 }
 
 - (void)cleanup {
@@ -193,12 +215,17 @@ static _Atomic int32_t _sweptContexts = 0;
         return ISHShellExecutorErrorProcessCreationFailed;
     }
 
+    NSMutableArray<NSString *> *fullArgs = [NSMutableArray arrayWithObject:executable];
+    if (arguments) [fullArgs addObjectsFromArray:arguments];
+    NSData *argv = ISHPackProcessArguments(fullArgs);
+    if (!argv) return ISHShellExecutorErrorExecFailed;
+
     ISHShellExecutionContext *ctx = [[ISHShellExecutionContext alloc] init];
     ctx.lineCallback = lineCallback;
     ctx.completion = completion;
     ctx.startTime = [NSDate date];
 
-    if (pipe([ctx stdoutPipe]) < 0 || pipe([ctx stderrPipe]) < 0) {
+    if (pipe([ctx stdoutPipe]) < 0 || pipe([ctx stderrPipe]) < 0 || pipe([ctx exitPipe]) < 0) {
         [ctx cleanup];
         return ISHShellExecutorErrorProcessCreationFailed;
     }
@@ -250,26 +277,6 @@ static _Atomic int32_t _sweptContexts = 0;
     [ctx stdoutPipe][1] = -1;
     [ctx stderrPipe][1] = -1;
 
-    char argv_buf[32768];
-    size_t pos = 0;
-    int exec_argc = 0;
-    NSMutableArray<NSString *> *fullArgs = [NSMutableArray arrayWithObject:executable];
-    if (arguments) [fullArgs addObjectsFromArray:arguments];
-    for (NSString *arg in fullArgs) {
-        const char *str = arg.UTF8String;
-        size_t len = strlen(str) + 1;
-        if (pos + len >= sizeof(argv_buf) - 1) {
-            if (stdinPipe[1] >= 0) close(stdinPipe[1]);
-            current = saved_current;
-            [ctx cleanup];
-            return ISHShellExecutorErrorExecFailed;
-        }
-        memcpy(argv_buf + pos, str, len);
-        pos += len;
-        exec_argc++;
-    }
-    argv_buf[pos] = '\0';
-
     char envp_buf[16384];
     size_t envp_pos = 0;
 #define ENVP_APPEND(s) do { \
@@ -305,7 +312,7 @@ static _Atomic int32_t _sweptContexts = 0;
     envp_buf[envp_pos] = '\0';
 #undef ENVP_APPEND
 
-    int err = do_execve(executable.UTF8String, exec_argc, argv_buf, envp_buf);
+    int err = do_execve(executable.UTF8String, fullArgs.count, argv.bytes, envp_buf);
     if (err < 0) {
         if (stdinPipe[1] >= 0) close(stdinPipe[1]);
         current = saved_current;
@@ -315,12 +322,15 @@ static _Atomic int32_t _sweptContexts = 0;
 
     ctx.guestPid = task->pid;
     ctx.result.pid = ctx.guestPid;
-    task_start(task);
-    current = saved_current;
 
+    // Register the context and both readers before a fast command can exit.
     @synchronized(_activeExecutions) {
         _activeExecutions[@(ctx.guestPid)] = ctx;
     }
+    [self startReaderForPipe:[ctx stdoutPipe][0] context:ctx isStdErr:NO];
+    [self startReaderForPipe:[ctx stderrPipe][0] context:ctx isStdErr:YES];
+    task_start(task);
+    current = saved_current;
 
     if (stdinData && stdinPipe[1] >= 0) {
         NSData *copyData = [stdinData copy];
@@ -338,8 +348,6 @@ static _Atomic int32_t _sweptContexts = 0;
         });
     }
 
-    [self startReaderForPipe:[ctx stdoutPipe][0] context:ctx isStdErr:NO];
-    [self startReaderForPipe:[ctx stderrPipe][0] context:ctx isStdErr:YES];
     return ctx.guestPid;
 }
 
@@ -450,9 +458,10 @@ static BOOL isDescendantOf(struct task *t, pid_t_ rootPid) {
         ctx.didFinalize = YES;
     }
     ctx.isCompleted = YES;
+    [ctx wakeReaders];
     ctx.result.exitCode = exitCode;
     ctx.result.error = error;
-    if (ctx.result.duration == 0) ctx.result.duration = -[ctx.startTime timeIntervalSinceNow];
+    ctx.result.duration = -[ctx.startTime timeIntervalSinceNow];
 
     NSString *outCopy, *errCopy;
     @synchronized(ctx.stdoutBuffer) { outCopy = [ctx.stdoutBuffer copy]; }
@@ -466,7 +475,6 @@ static BOOL isDescendantOf(struct task *t, pid_t_ rootPid) {
     [ctx closePipesIfNoReaders];
 
     if (ctx.completion) ctx.completion(ctx.result);
-    if (ctx.waitSemaphore) dispatch_semaphore_signal(ctx.waitSemaphore);
 }
 
 + (void)finalizeTimedOutPid:(int)pid {
@@ -491,8 +499,9 @@ static int decodeWaitStatus(int status) {
     @synchronized(_activeExecutions) { ctx = _activeExecutions[@(pid)]; }
     if (!ctx || ctx.didFinalize) return;
 
-    ctx.result.duration = -[ctx.startTime timeIntervalSinceNow];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    ctx.isDraining = YES;
+    [ctx wakeReaders];
+    dispatch_group_notify(ctx.readers, dispatch_get_main_queue(), ^{
         [self finalizeContext:ctx exitCode:exitCode error:ISHShellExecutorErrorNone];
     });
 }
@@ -500,7 +509,7 @@ static int decodeWaitStatus(int status) {
 + (void)startReaderForPipe:(int)fd context:(ISHShellExecutionContext *)ctx isStdErr:(BOOL)isStdErr {
     [ctx retainReader];
     atomic_fetch_add_explicit(&_globalLiveReaders, 1, memory_order_relaxed);
-    dispatch_async(_readerQueue, ^{
+    dispatch_group_async(ctx.readers, _readerQueue, ^{
         @try {
             [self readPipe:fd context:ctx isStdErr:isStdErr];
         } @finally {
@@ -516,17 +525,38 @@ static int decodeWaitStatus(int status) {
     NSMutableData *pending = [NSMutableData data];
     NSMutableString *lineBuffer = [NSMutableString string];
     NSMutableString *outputBuffer = isStdErr ? ctx.stderrBuffer : ctx.stdoutBuffer;
-    struct pollfd pfd = { .fd = fd, .events = POLLIN };
-    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:kReaderMaxLifetime];
+    struct pollfd pipes[] = {
+        { .fd = fd, .events = POLLIN },
+        { .fd = [ctx exitPipe][0], .events = POLLIN },
+    };
+    NSProcessInfo *processInfo = NSProcessInfo.processInfo;
+    NSTimeInterval deadline = processInfo.systemUptime + kReaderMaxLifetime;
+    int bytesAfterExit = -1;
 
-    while (!ctx.isCompleted && [deadline timeIntervalSinceNow] > 0) {
-        int pr = poll(&pfd, 1, 500);
-        if (pr < 0) { if (errno == EINTR) continue; break; }
-        if (pr == 0) continue;
-        if ((pfd.revents & (POLLHUP | POLLERR)) && !(pfd.revents & POLLIN)) break;
+    while (!ctx.isCompleted) {
+        BOOL draining = ctx.isDraining;
+        if (draining && bytesAfterExit < 0) {
+            // A descendant can keep the pipe open. Read only what is queued at exit.
+            if (ioctl(fd, FIONREAD, &bytesAfterExit) < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+        }
+        if (bytesAfterExit == 0) break;
+        if (!draining) {
+            NSTimeInterval remaining = deadline - processInfo.systemUptime;
+            if (remaining <= 0) break;
+            int ready = poll(pipes, 2, (int)(remaining * 1000) + 1);
+            if (ready < 0 && errno == EINTR) continue;
+            if (ready <= 0) break;
+            if (pipes[1].revents) continue;
+            if (!(pipes[0].revents & POLLIN)) break;
+        }
 
-        ssize_t n = read(fd, buffer, sizeof(buffer));
+        size_t readSize = draining ? MIN(sizeof(buffer), (size_t)bytesAfterExit) : sizeof(buffer);
+        ssize_t n = read(fd, buffer, readSize);
         if (n > 0) {
+            if (draining) bytesAfterExit -= (int)n;
             [pending appendBytes:buffer length:(NSUInteger)n];
             NSString *decoded = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding];
             if (decoded) {
@@ -541,7 +571,7 @@ static int decodeWaitStatus(int status) {
             }
         } else if (n == 0) {
             break;
-        } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        } else if (errno != EINTR && (draining || (errno != EAGAIN && errno != EWOULDBLOCK))) {
             break;
         }
     }

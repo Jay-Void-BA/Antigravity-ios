@@ -6,6 +6,7 @@
 
 #import "ISHKernel.h"
 #import "CurrentRoot.h"
+#import "ISHProcessArguments.h"
 
 #include <sys/un.h>
 #include <mach/mach.h>
@@ -791,7 +792,10 @@ static void gov_tick(void) {
 - (int)executeCommand:(NSArray<NSString *> *)command {
     if (command.count == 0 || !_isBooted) return -1;
 
-    NSArray<NSString *> *commandCopy = [command copy];
+    NSData *argv = ISHPackProcessArguments(command);
+    if (!argv) return -1;
+    NSUInteger argc = command.count;
+    NSString *executable = [command[0] copy];
     NSDictionary<NSString *, NSString *> *envCopy = [self.customEnvironment copy];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -806,19 +810,6 @@ static void gov_tick(void) {
 
         NSString *stdioFile = [NSString stringWithFormat:@"/dev/pts/%d", tty->num];
         if (create_stdio(stdioFile.fileSystemRepresentation, TTY_PSEUDO_SLAVE_MAJOR, tty->num) < 0) return;
-
-        char argv[16384];
-        size_t pos = 0;
-        int exec_argc = 0;
-        for (NSString *arg in commandCopy) {
-            const char *carg = arg.UTF8String;
-            size_t len = strlen(carg) + 1;
-            if (pos + len >= sizeof(argv) - 1) break;
-            memcpy(argv + pos, carg, len);
-            pos += len;
-            exec_argc++;
-        }
-        argv[pos] = '\0';
 
         char envp_buf[16384];
         size_t envp_pos = 0;
@@ -864,8 +855,7 @@ static void gov_tick(void) {
         envp_buf[envp_pos] = '\0';
 #undef KERNEL_ENVP_APPEND
 
-        const char *exec_path = commandCopy[0].UTF8String;
-        if (do_execve(exec_path, exec_argc, argv, envp_buf) < 0) return;
+        if (do_execve(executable.UTF8String, argc, argv.bytes, envp_buf) < 0) return;
         task_start(current);
     });
     return 0;
