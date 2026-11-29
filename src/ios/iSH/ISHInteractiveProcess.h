@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef void (^ISHInteractiveLineCallback)(NSString *line, BOOL isStdErr);
 typedef void (^ISHInteractiveExitCallback)(int exitCode);
+typedef dispatch_block_t _Nullable (^ISHInteractiveOutputPreparation)(NSArray<NSData *> *lines, BOOL isStdErr);
 
 @interface ISHInteractiveProcess : NSObject
 
@@ -24,6 +25,17 @@ typedef void (^ISHInteractiveExitCallback)(int exitCode);
                 environment:(nullable NSDictionary<NSString *, NSString *> *)environment
                lineCallback:(nullable ISHInteractiveLineCallback)lineCallback
                exitCallback:(nullable ISHInteractiveExitCallback)exitCallback;
+
+/// Prepare batches of complete lines off the main queue. Stdout and stderr can
+/// prepare concurrently, in order within each stream. The returned blocks
+/// run on the main queue before exitCallback, or are discarded on termination.
+- (BOOL)startWithExecutable:(NSString *)executable
+                  arguments:(nullable NSArray<NSString *> *)arguments
+           workingDirectory:(nullable NSString *)workingDirectory
+                environment:(nullable NSDictionary<NSString *, NSString *> *)environment
+              prepareOutput:(nullable ISHInteractiveOutputPreparation)prepareOutput
+               exitCallback:(nullable ISHInteractiveExitCallback)exitCallback
+    NS_SWIFT_NAME(start(withExecutable:arguments:workingDirectory:environment:prepareOutput:exitCallback:));
 
 /// Write raw UTF-8 line (automatically appends '\n' if missing). Thread-safe.
 - (BOOL)writeLine:(NSString *)line;

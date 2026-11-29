@@ -44,7 +44,6 @@ final class AntigravityStreamClient {
 
         var didFinish = false
         var stderrLines: [String] = []
-        let decoder = JSONDecoder()
         let env = AntigravityManager.shared.buildExecutionEnvironment()
 
         let ok = proc.start(
@@ -52,15 +51,9 @@ final class AntigravityStreamClient {
             arguments: args,
             workingDirectory: cwd,
             environment: env,
-            lineCallback: { line, isStdErr in
-                MainActor.assumeIsolated {
-                    guard !didFinish else { return }
-                    if isStdErr {
-                        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { stderrLines.append(trimmed) }
-                        return
-                    }
-                    guard let root = JSONValue.decodeObject(from: line, using: decoder),
+            prepareOutput: JSONProcessOutput.prepare(
+                onMessage: { root in
+                    guard !didFinish,
                           let event = root["event"]?.stringValue else { return }
 
                     switch event {
@@ -92,7 +85,6 @@ final class AntigravityStreamClient {
                             ))
                         }
                     case "result":
-                        guard !didFinish else { return }
                         didFinish = true
                         let res = root["result"]?.objectValue ?? [:]
                         if let cid = res["conversation_id"]?.stringValue { onConversationId(cid) }
@@ -117,8 +109,11 @@ final class AntigravityStreamClient {
                     default:
                         break
                     }
+                },
+                onStderr: { line in
+                    if !didFinish { stderrLines.append(line) }
                 }
-            },
+            ),
             exitCallback: { exitCode in
                 MainActor.assumeIsolated {
                     guard !didFinish else { return }

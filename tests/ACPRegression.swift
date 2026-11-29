@@ -15,7 +15,7 @@ struct ACPRegression {
         try await testConversationSearch()
         try await testTranscriptWrites()
         try testChatRenderingInputs()
-        try testJSONLineDecoding()
+        try await testJSONLineDecoding()
         print("Default agent launch, ACP approval, streaming, storage, and chat rendering input checks passed")
     }
 
@@ -121,9 +121,10 @@ struct ACPRegression {
         try update(session: "first", kind: "tool_call", fields: [
             "toolCallId": "command", "title": "printf", "rawInput": ["command": "printf"], "kind": "execute"
         ], on: process)
+        let commandOutput = String(repeating: "command returned\n𠮷🚀\n", count: 24_000)
         try update(session: "first", kind: "tool_call_update", fields: [
             "toolCallId": "command", "status": "completed",
-            "content": [["type": "content", "content": ["type": "text", "text": "command returned\n𠮷"]]]
+            "content": [["type": "content", "content": ["type": "text", "text": commandOutput]]]
         ], on: process)
         try update(session: "first", kind: "tool_call_update", fields: [
             "toolCallId": "command", "content": [["type": "diff", "path": "/root/first/out.txt", "newText": "result"]]
@@ -145,7 +146,7 @@ struct ACPRegression {
         try reply(to: secondPrompt, with: ["stopReason": "end_turn"], on: process)
         try await waitFor("finish both ACP turns") { !first.isStreaming && !second.isStreaming }
         let output = first.messages.last?.blocks.first { $0.kind == .toolCall }
-        try require(output?.toolStatus == "completed" && output?.toolOutput == "command returned\n𠮷", "Partial tool update lost status or output")
+        try require(output?.toolStatus == "completed" && output?.toolOutput == commandOutput, "Partial tool update lost status or output")
         try require(output?.diffNewText == "result" && output?.toolTitle == "printf", "Tool details or diff were lost")
         try require(first.messages.last?.blocks.map(\.kind) == [.thinking, .toolCall, .text], "Streamed blocks arrived out of order")
         try require(first.messages.last?.blocks.last?.id == textBlockId, "Chunk batches replaced the active block ID")
@@ -220,8 +221,11 @@ struct ACPRegression {
             "step_type": "tool", "step_index": 1, "tool_name": "run_command", "state": "DONE",
             "tool_info": ["output": "/root/workspace"]
         ]])
-        try process.emit(["event": "step_update", "step_update": ["step_type": "agent_response", "text_delta": "done"]])
-        try process.emit(["event": "result", "result": ["status": "SUCCESS", "usage": ["output_tokens": 3]]])
+        try process.emitBatch([
+            ["event": "step_update", "step_update": ["step_type": "agent_response", "text_delta": "done"]],
+            ["event": "result", "result": ["status": "SUCCESS", "usage": ["output_tokens": 3]]],
+            ["event": "step_update", "step_update": ["step_type": "agent_response", "text_delta": "late"]]
+        ])
         process.exit(0)
         try require(!chat.isStreaming && chat.session.acpSessionId == "stream-session", "Headless turn did not finish")
         try require(chat.messages.last?.blocks.first?.toolOutput == "/root/workspace", "Headless tool output was lost")
@@ -263,10 +267,11 @@ struct ACPRegression {
         let file = directory.appendingPathComponent("\(history.id).json")
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
+        let toolLog = "tool output only" + String(repeating: "x", count: 9 * 1024 * 1024)
         let transcript = SessionTranscript(sessionId: history.id, messages: [
             ChatMessage(role: .assistant, blocks: [
                 ChatBlock(kind: .thinking, content: "Look up the directory"),
-                ChatBlock(kind: .toolCall, content: "Read notes", toolOutput: "tool output only"),
+                ChatBlock(kind: .toolCall, content: "Read notes", toolOutput: toolLog),
                 ChatBlock(kind: .text, content: "👩🏽‍💻 İSTANBUL\nstatus")
             ])
         ])
@@ -375,7 +380,7 @@ struct ACPRegression {
         try require(block.toolOutput == log, "Preview changed the full tool output")
     }
 
-    private static func testJSONLineDecoding() throws {
+    private static func testJSONLineDecoding() async throws {
         let decoder = JSONDecoder()
         let body = #"{"id":"007","values":[true,1,1.5,null,"你好",{"n":9007199254740993}]}"#
         let expected: [String: JSONValue] = [
@@ -383,13 +388,36 @@ struct ACPRegression {
             "values": .array([.bool(true), .int(1), .double(1.5), .null, .string("你好"),
                               .object(["n": .int(9_007_199_254_740_993)])]),
         ]
-        try require(JSONValue.decodeObject(from: body, using: decoder) == expected,
+        try require(JSONProcessOutput.decodeObject(from: Data(body.utf8), using: decoder) == expected,
                     "Stream JSON changed string IDs, flags, numbers, or nested content")
-        try require(JSONValue.decodeObject(from: "\t \(body) \u{00a0}", using: decoder) == expected,
+        try require(JSONProcessOutput.decodeObject(from: Data("\t \(body) \u{00a0}".utf8), using: decoder) == expected,
                     "Padded JSON lines are no longer accepted")
-        try require(JSONValue.decodeObject(from: "[{}]", using: decoder) == nil &&
-                    JSONValue.decodeObject(from: "{\n", using: decoder) == nil,
+        try require(JSONProcessOutput.decodeObject(from: Data("[{}]".utf8), using: decoder) == nil &&
+                    JSONProcessOutput.decodeObject(from: Data("{\n".utf8), using: decoder) == nil,
                     "Unsupported pipe lines were accepted as messages")
+        let latin1 = Data([123, 34, 115, 34, 58, 34, 233, 34, 125]) // {"s":"é"} in Latin-1
+        try require(JSONProcessOutput.decodeObject(from: latin1, using: decoder) == ["s": .string("é")],
+                    "Latin-1 pipe output lost its fallback encoding")
+
+        var messages: [[String: JSONValue]] = []
+        var diagnostics: [String] = []
+        let prepare = JSONProcessOutput.prepare(
+            onMessage: { messages.append($0) },
+            onStderr: { diagnostics.append($0) }
+        )
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let stdout = prepare([Data(body.utf8), Data("ignored".utf8), latin1], false)
+                let stderr = prepare([Data(), Data(" diagnostic \r".utf8)], true)
+                DispatchQueue.main.async {
+                    stdout?()
+                    stderr?()
+                    done.resume()
+                }
+            }
+        }
+        try require(messages == [expected, ["s": .string("é")]] && diagnostics == ["diagnostic"],
+                    "Background preparation lost the order of messages or diagnostics")
     }
 
     private static func require(_ condition: @autoclosure () -> Bool, _ message: String) throws {

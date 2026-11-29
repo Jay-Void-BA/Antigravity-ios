@@ -57,7 +57,6 @@ final class AntigravityACPClient: ObservableObject {
         var cancellation: Task<Void, Never>?
     }
 
-    private let decoder = JSONDecoder()
     private var process: ISHInteractiveProcess?
     private var connectionId = UUID()
     private var startTask: Task<Void, Error>?
@@ -129,12 +128,16 @@ final class AntigravityACPClient: ObservableObject {
             arguments: args,
             workingDirectory: cwd,
             environment: env,
-            lineCallback: { [weak self] line, isStdErr in
-                MainActor.assumeIsolated {
+            prepareOutput: JSONProcessOutput.prepare(
+                onMessage: { [weak self] message in
                     guard let self, self.connectionId == id else { return }
-                    self.handleOutputLine(line, isStdErr: isStdErr)
+                    self.handleMessage(message)
+                },
+                onStderr: { [weak self] line in
+                    guard let self, self.connectionId == id else { return }
+                    self.handleStderr(line)
                 }
-            },
+            ),
             exitCallback: { [weak self] exitCode in
                 MainActor.assumeIsolated {
                     guard let self, self.connectionId == id else { return }
@@ -454,21 +457,16 @@ final class AntigravityACPClient: ObservableObject {
 
     // MARK: - Incoming Stream Handling
 
-    private func handleOutputLine(_ line: String, isStdErr: Bool) {
-        if isStdErr {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            lastStderr = trimmed
-            eventSubject.send(.stderrLine(trimmed))
-            // Detect OAuth URL printed on stderr if BROWSER shim didn't trigger
-            if let url = extractAuthURL(from: trimmed) {
-                OpenURLBroker.shared.offer(url)
-            }
-            return
+    private func handleStderr(_ line: String) {
+        lastStderr = line
+        eventSubject.send(.stderrLine(line))
+        // Detect OAuth URL printed on stderr if BROWSER shim didn't trigger.
+        if let url = extractAuthURL(from: line) {
+            OpenURLBroker.shared.offer(url)
         }
+    }
 
-        guard let root = JSONValue.decodeObject(from: line, using: decoder) else { return }
-
+    private func handleMessage(_ root: [String: JSONValue]) {
         let method = root["method"]?.stringValue
         let hasId = root["id"] != nil
 

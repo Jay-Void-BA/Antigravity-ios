@@ -2,6 +2,7 @@
 #ifndef ANTIGRAVITY_NATIVE_H
 #define ANTIGRAVITY_NATIVE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <zlib.h>
@@ -31,5 +32,6 @@ int32_t agy_zip_entry(const uint8_t *bytes, size_t length, size_t cursor,
 
 // Returns the number of consecutive printable ASCII bytes at the beginning.
 size_t agy_printable_ascii_prefix(const uint8_t *bytes, size_t length);
+bool agy_valid_utf8(const uint8_t *bytes, size_t length);
 
 #endif

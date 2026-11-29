@@ -18,6 +18,15 @@ actor ConversationSearch {
                 let content: String
             }
         }
+
+        var cacheCost: Int {
+            messages.reduce(0) { cost, message in
+                let messageCost = MemoryLayout<Message>.stride + message.text.utf8.count
+                return message.blocks.reduce(cost + messageCost) { total, block in
+                    total + MemoryLayout<Message.Block>.stride + block.content.utf8.count
+                }
+            }
+        }
     }
 
     private final class CachedTranscript {
@@ -72,12 +81,15 @@ actor ConversationSearch {
             return entry.transcript
         }
         let url = directory.appendingPathComponent("\(id).json")
-        guard let data = try? Data(contentsOf: url), !Task.isCancelled,
-              let transcript = try? decoder.decode(Transcript.self, from: data) else {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !Task.isCancelled,
+              let transcript = try? decoder.decode(Transcript.self, from: data), !Task.isCancelled else {
             return nil
         }
-        if data.count <= cache.totalCostLimit, !Task.isCancelled {
-            cache.setObject(CachedTranscript(revision: revision, transcript: transcript), forKey: key, cost: data.count)
+        // Charge only the fields the cache retains. Full logs and diffs may
+        // dominate the file size without taking up space in this projection.
+        let cost = transcript.cacheCost
+        if cost <= cache.totalCostLimit {
+            cache.setObject(CachedTranscript(revision: revision, transcript: transcript), forKey: key, cost: cost)
         }
         return transcript
     }

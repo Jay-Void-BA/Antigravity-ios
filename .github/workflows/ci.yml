@@ -44,11 +44,11 @@ jobs:
           brew install meson ninja lld libarchive xcodegen
           command -v meson ninja xcodegen
 
-      - name: Test ACP approval routing and tool results
-        run: bash scripts/test-acp-client.sh
-
       - name: Set up pinned Rust and Zig toolchains
         run: bash scripts/setup-native-ci.sh
+
+      - name: Test ACP approval routing and tool results
+        run: bash scripts/test-acp-client.sh
 
       - name: Build iSH-ARM64 static libraries for iOS
         run: ./deps/build_ish.sh release

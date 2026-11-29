@@ -17,6 +17,12 @@ export fn agy_printable_ascii_prefix(ptr: ?[*]const u8, len: usize) usize {
     return offset;
 }
 
+// JSONDecoder can defer validation of strings inside a document.
+export fn agy_valid_utf8(ptr: ?[*]const u8, len: usize) bool {
+    if (len == 0) return true;
+    return std.unicode.utf8ValidateSlice((ptr orelse return false)[0..len]);
+}
+
 test "prefix ends at the first control byte or UTF-8 byte across vector boundaries" {
     try std.testing.expectEqual(@as(usize, 0), agy_printable_ascii_prefix(null, 0));
     var bytes: [81]u8 = @splat('a');

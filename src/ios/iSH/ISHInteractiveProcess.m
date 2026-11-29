@@ -34,7 +34,8 @@
     dispatch_queue_t _writeQueue;
     dispatch_queue_t _readerQueue;
     dispatch_group_t _readGroup;
-    ISHInteractiveLineCallback _lineCallback;
+    dispatch_semaphore_t _outputSlots;
+    ISHInteractiveOutputPreparation _prepareOutput;
     ISHInteractiveExitCallback _exitCallback;
     id _exitObserver;
 }
@@ -52,6 +53,9 @@
         _writeQueue = dispatch_queue_create("io.github.jayvoidba.antigravity.interactive.write", DISPATCH_QUEUE_SERIAL);
         _readerQueue = dispatch_queue_create("io.github.jayvoidba.antigravity.interactive.read", DISPATCH_QUEUE_CONCURRENT);
         _readGroup = dispatch_group_create();
+        // Backpressure lets the guest keep streaming without accumulating an
+        // unbounded queue of decoded output while the main thread is busy.
+        _outputSlots = dispatch_semaphore_create(8);
     }
     return self;
 }
@@ -73,6 +77,29 @@
            workingDirectory:(NSString *)workingDirectory
                 environment:(NSDictionary<NSString *, NSString *> *)environment
                lineCallback:(ISHInteractiveLineCallback)lineCallback
+               exitCallback:(ISHInteractiveExitCallback)exitCallback {
+    ISHInteractiveOutputPreparation prepare = nil;
+    if (lineCallback) {
+        prepare = ^dispatch_block_t(NSArray<NSData *> *data, BOOL isStdErr) {
+            NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:data.count];
+            for (NSData *bytes in data) {
+                [lines addObject:[[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding]
+                    ?: [[NSString alloc] initWithData:bytes encoding:NSISOLatin1StringEncoding] ?: @""];
+            }
+            return ^{
+                for (NSString *line in lines) lineCallback(line, isStdErr);
+            };
+        };
+    }
+    return [self startWithExecutable:executable arguments:arguments workingDirectory:workingDirectory
+                         environment:environment prepareOutput:prepare exitCallback:exitCallback];
+}
+
+- (BOOL)startWithExecutable:(NSString *)executable
+                  arguments:(NSArray<NSString *> *)arguments
+           workingDirectory:(NSString *)workingDirectory
+                environment:(NSDictionary<NSString *, NSString *> *)environment
+              prepareOutput:(ISHInteractiveOutputPreparation)prepareOutput
                exitCallback:(ISHInteractiveExitCallback)exitCallback {
     if (!ISHKernel.shared.isBooted || self.isRunning) {
         return NO;
@@ -188,7 +215,7 @@
     _stdinWriteFd = inPipe[1];
     _stdoutReadFd = outPipe[0];
     _stderrReadFd = errPipe[0];
-    _lineCallback = [lineCallback copy];
+    _prepareOutput = [prepareOutput copy];
     _exitCallback = [exitCallback copy];
     atomic_store_explicit(&_stopped, NO, memory_order_release);
     atomic_store_explicit(&_draining, NO, memory_order_release);
@@ -335,7 +362,9 @@
                 if (n > 0) {
                     if (remainingAfterExit > 0) remainingAfterExit -= (int)n;
                     [pending appendBytes:buf length:(NSUInteger)n];
-                    scanOffset = [self flushRawLines:pending fromOffset:scanOffset final:NO isStdErr:isStdErr];
+                    @autoreleasepool {
+                        scanOffset = [self flushRawLines:pending fromOffset:scanOffset final:NO isStdErr:isStdErr];
+                    }
                 } else if (n == 0) {
                     break;
                 } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
@@ -361,27 +390,32 @@
     const uint8_t *bytes = pending.bytes;
     NSUInteger length = pending.length;
     NSUInteger consumed = 0;
-    ISHInteractiveLineCallback callback = _lineCallback;
-    NSMutableArray<NSString *> *lines = nil;
+    ISHInteractiveOutputPreparation prepare = _prepareOutput;
+    NSMutableArray<NSData *> *lines = nil;
 
     while (offset < length || (final && consumed < length)) {
         const uint8_t *newline = offset < length ? memchr(bytes + offset, '\n', length - offset) : NULL;
         if (!newline && !final) break;
         NSUInteger end = newline ? (NSUInteger)(newline - bytes) : length;
-        if (callback) {
-            NSUInteger lineLength = end - consumed;
-            NSString *line = [[NSString alloc] initWithBytes:bytes + consumed length:lineLength encoding:NSUTF8StringEncoding]
-                ?: [[NSString alloc] initWithBytes:bytes + consumed length:lineLength encoding:NSISOLatin1StringEncoding] ?: @"";
+        if (prepare) {
             if (!lines) lines = [NSMutableArray array];
-            [lines addObject:line];
+            [lines addObject:[NSData dataWithBytes:bytes + consumed length:end - consumed]];
         }
         consumed = end + (newline != NULL);
         offset = consumed;
     }
     if (consumed > 0) [pending replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
     if (lines.count > 0) {
+        dispatch_semaphore_wait(_outputSlots, DISPATCH_TIME_FOREVER);
+        dispatch_block_t deliver = nil;
+        if (!atomic_load_explicit(&_stopped, memory_order_acquire)) deliver = prepare(lines, isStdErr);
+        if (!deliver) {
+            dispatch_semaphore_signal(_outputSlots);
+            return pending.length;
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            for (NSString *line in lines) callback(line, isStdErr);
+            if (!atomic_load_explicit(&self->_stopped, memory_order_acquire)) deliver();
+            dispatch_semaphore_signal(self->_outputSlots);
         });
     }
     return pending.length;

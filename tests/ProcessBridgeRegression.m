@@ -115,6 +115,60 @@ static void testInteractiveOutput(NSString *script, NSString *payload) {
           @"Interactive completion timed out");
 }
 
+static char mainQueueKey;
+
+static void testPreparedOutput(void) {
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block ISHInteractiveProcess *process;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *script = @"import sys\n"
+                            "for i in range(1024): print(f'{i:04d} ' + 'a' * 1024)\n"
+                            "sys.stdout.flush()\n"
+                            "sys.stdout.buffer.write(bytes([233]))\n"
+                            "print('footer', file=sys.stderr)\n";
+        const NSUInteger recordCount = 1024;
+        __block NSUInteger nextRecord = 0;
+        __block BOOL receivedFooter = NO;
+        process = [[ISHInteractiveProcess alloc] init];
+        check([process startWithExecutable:@"/usr/bin/python3" arguments:@[@"-c", script]
+                           workingDirectory:nil environment:nil
+            prepareOutput:^dispatch_block_t(NSArray<NSData *> *lines, BOOL isStdErr) {
+                check(dispatch_get_specific(&mainQueueKey) == NULL, @"Output was prepared on the main queue");
+                return ^{
+                    check(dispatch_get_specific(&mainQueueKey) != NULL, @"Output was delivered off the main queue");
+                    for (NSData *line in lines) {
+                        if (isStdErr) {
+                            check([line isEqualToData:[@"footer" dataUsingEncoding:NSUTF8StringEncoding]],
+                                  @"Diagnostic line changed");
+                            receivedFooter = YES;
+                        } else if (nextRecord < recordCount) {
+                            NSData *prefix = [[NSString stringWithFormat:@"%04lu ", (unsigned long)nextRecord]
+                                dataUsingEncoding:NSUTF8StringEncoding];
+                            check(line.length == 1029 &&
+                                  [[line subdataWithRange:NSMakeRange(0, prefix.length)] isEqualToData:prefix],
+                                  @"Raw output lost bytes or arrived out of order");
+                            nextRecord++;
+                        } else {
+                            const uint8_t tail = 233;
+                            check(nextRecord == recordCount &&
+                                  [line isEqualToData:[NSData dataWithBytes:&tail length:1]],
+                                  @"Unterminated non-UTF-8 output lost its raw bytes");
+                            nextRecord++;
+                        }
+                    }
+                };
+            } exitCallback:^(int code) {
+                check(code == 0 && receivedFooter && nextRecord == recordCount + 1,
+                      @"Process exited before the queued output was delivered");
+                process = nil;
+                dispatch_semaphore_signal(done);
+            }], @"Raw output process did not start");
+    });
+    check(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) == 0,
+          @"Raw output completion timed out");
+    puts("Guest output prepared off the main queue and delivered before process exit");
+}
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         check(argc == 2, @"Provide the Alpine fakefs root directory");
@@ -125,6 +179,7 @@ int main(int argc, char *argv[]) {
         check(become_first_process() == 0, @"Start guest PID 1");
         current->thread = pthread_self();
         exit_hook = postExit;
+        dispatch_queue_set_specific(dispatch_get_main_queue(), &mainQueueKey, &mainQueueKey, NULL);
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             testFastExit();
@@ -135,6 +190,7 @@ int main(int argc, char *argv[]) {
                 @"printf '警告\\n末尾' >&2; exit 23", payload];
             testShellOutput(script, payload);
             testInteractiveOutput(script, payload);
+            testPreparedOutput();
             puts("iSH process bridge passed long arguments, split UTF-8, ordered output, and open descendant pipes");
             exit(EXIT_SUCCESS);
         });

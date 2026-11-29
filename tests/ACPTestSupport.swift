@@ -9,17 +9,17 @@ final class ISHInteractiveProcess {
     private(set) var executable = ""
     private(set) var arguments: [String] = []
     var acceptsWrites = true
-    private var onLine: ((String, Bool) -> Void)?
+    private var prepareOutput: (([Data], Bool) -> (() -> Void)?)?
     private var onExit: ((Int32) -> Void)?
 
     func start(
         withExecutable executable: String, arguments: [String], workingDirectory: String,
-        environment: [String: String], lineCallback: @escaping (String, Bool) -> Void,
+        environment: [String: String], prepareOutput: @escaping ([Data], Bool) -> (() -> Void)?,
         exitCallback: @escaping (Int32) -> Void
     ) -> Bool {
         self.executable = executable
         self.arguments = arguments
-        onLine = lineCallback
+        self.prepareOutput = prepareOutput
         onExit = exitCallback
         isRunning = true
         Self.launched.append(self)
@@ -36,8 +36,12 @@ final class ISHInteractiveProcess {
     func terminate() { isRunning = false }
 
     func emit(_ message: [String: Any]) throws {
-        let data = try JSONSerialization.data(withJSONObject: message)
-        onLine?(String(decoding: data, as: UTF8.self), false)
+        try emitBatch([message])
+    }
+
+    func emitBatch(_ messages: [[String: Any]]) throws {
+        let lines = try messages.map { try JSONSerialization.data(withJSONObject: $0) }
+        prepareOutput?(lines, false)?()
     }
 
     func exit(_ code: Int32) {

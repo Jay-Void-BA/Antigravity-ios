@@ -46,7 +46,7 @@ enum JSONRPCID: Codable, Hashable, CustomStringConvertible {
 }
 
 /// Arbitrary JSON value for flexible ACP payloads (tool arguments, outputs, metadata).
-enum JSONValue: Codable, Equatable {
+enum JSONValue: Codable, Equatable, Sendable {
     case null
     case bool(Bool)
     case int(Int64)
@@ -65,16 +65,6 @@ enum JSONValue: Codable, Equatable {
         else if let d = try? c.decode(Double.self) { self = .double(d) }
         else if let a = try? c.decode([JSONValue].self) { self = .array(a) }
         else { self = .null }
-    }
-
-    static func decodeObject(from line: String, using decoder: JSONDecoder) -> [String: JSONValue]? {
-        // The pipe normally delivers a bare JSON object. Only normalize lines
-        // with padding, and decode their root directly as an object.
-        let text = line.utf8.first == 0x7B && line.utf8.last == 0x7D
-            ? line
-            : line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.utf8.first == 0x7B else { return nil }
-        return try? decoder.decode([String: JSONValue].self, from: Data(text.utf8))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -123,6 +113,46 @@ enum JSONValue: Codable, Equatable {
                 return str
             }
             return ""
+        }
+    }
+}
+
+enum JSONProcessOutput {
+    static func decodeObject(from bytes: Data, using decoder: JSONDecoder) -> [String: JSONValue]? {
+        if bytes.first == 0x7B,
+           bytes.withUnsafeBytes({ buffer in
+               agy_valid_utf8(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
+           }),
+           let object = try? decoder.decode([String: JSONValue].self, from: bytes) {
+            return object
+        }
+        // Keep accepting padding and the pipe's historical Latin-1 fallback.
+        let trimmed = text(from: bytes).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.first == 0x7B else { return nil }
+        return try? decoder.decode([String: JSONValue].self, from: Data(trimmed.utf8))
+    }
+
+    private static func text(from data: Data) -> String {
+        String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+    }
+
+    // The pipe invokes this function's result on its reader threads. Only
+    // stdout uses the decoder, and model callbacks run on the main queue.
+    static func prepare(
+        onMessage: @escaping @MainActor ([String: JSONValue]) -> Void,
+        onStderr: @escaping @MainActor (String) -> Void
+    ) -> ([Data], Bool) -> (() -> Void)? {
+        let decoder = JSONDecoder()
+        return { lines, isStdErr in
+            if isStdErr {
+                let diagnostics = lines.map { text(from: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                guard !diagnostics.isEmpty else { return nil }
+                return { MainActor.assumeIsolated { diagnostics.forEach(onStderr) } }
+            }
+            let messages = lines.compactMap { decodeObject(from: $0, using: decoder) }
+            guard !messages.isEmpty else { return nil }
+            return { MainActor.assumeIsolated { messages.forEach(onMessage) } }
         }
     }
 }
