@@ -19,6 +19,7 @@ struct FileBrowserView: View {
     @State private var newItemName = ""
     @State private var showNewFileAlert = false
     @State private var showImporter = false
+    @State private var isImporting = false
     @State private var shareURL: URL?
     @State private var toastMessage: String?
 
@@ -68,7 +69,7 @@ struct FileBrowserView: View {
                             if entry.isDirectory {
                                 currentDir = entry.url
                                 reload()
-                            } else {
+                            } else if !isImporting {
                                 editingFile = entry
                             }
                         } label: {
@@ -110,6 +111,7 @@ struct FileBrowserView: View {
                             } label: {
                                 Label("Delete", systemImage: "trash")
                             }
+                            .disabled(isImporting)
                         }
                     }
                 }
@@ -130,10 +132,18 @@ struct FileBrowserView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if isImporting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Import from iOS Files")
+                }
                 Menu {
                     Button { showNewFileAlert = true } label: { Label("New File", systemImage: "doc.badge.plus") }
+                        .disabled(isImporting)
                     Button { showNewFolderAlert = true } label: { Label("New Folder", systemImage: "folder.badge.plus") }
+                        .disabled(isImporting)
                     Button { showImporter = true } label: { Label("Import from iOS Files", systemImage: "square.and.arrow.down") }
+                        .disabled(isImporting)
                     Divider()
                     Toggle("Show Hidden Files", isOn: $showHidden)
                 } label: {
@@ -155,19 +165,19 @@ struct FileBrowserView: View {
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            let fm = FileManager.default
-            for src in urls {
-                let accessing = src.startAccessingSecurityScopedResource()
-                defer { if accessing { src.stopAccessingSecurityScopedResource() } }
-                let dst = currentDir.appendingPathComponent(src.lastPathComponent)
-                try? fm.removeItem(at: dst)
-                if (try? fm.copyItem(at: src, to: dst)) != nil {
-                    RootfsManager.shared.registerSubtreeInMetaDB(hostRoot: dst)
+            guard !isImporting, case .success(let urls) = result, !urls.isEmpty else { return }
+            let destination = currentDir
+            isImporting = true
+            Task {
+                let outcome = await RootfsManager.shared.importFiles(urls, into: destination)
+                isImporting = false
+                reload()
+                if let error = outcome.error {
+                    showToast(AppLocalized("Import failed: %@", error))
+                } else {
+                    showToast("Imported \(outcome.count) item(s)")
                 }
             }
-            reload()
-            showToast("Imported \(urls.count) item(s)")
         }
         .alert("New Folder", isPresented: $showNewFolderAlert) {
             TextField("Folder name", text: $newItemName)

@@ -11,6 +11,7 @@ struct NativeRegression {
         testTerminal()
         testTerminalLinkOffsets()
         try await testFileBrowser(in: temp)
+        try testFileImport(in: temp)
         testManifest()
         try testArchive(in: temp, name: "sample.zip", entryCount: 3)
         try checkInvalidDirectory(in: temp)
@@ -83,6 +84,48 @@ struct NativeRegression {
         let notAFile = await FileBrowserIO.readEditableText(at: folder)
         precondition(loaded == "こんにちは 👋\n" && empty == "")
         precondition(invalid == nil && oversized == nil && notAFile == nil)
+    }
+
+    private static func testFileImport(in temp: URL) throws {
+        enum FixtureError: Error { case registrationFailed }
+        let fm = FileManager.default
+        let originals = temp.appendingPathComponent("import-originals", isDirectory: true)
+        let destination = originals.appendingPathComponent("project", isDirectory: true)
+        let source = temp.appendingPathComponent("import-source", isDirectory: true)
+        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+        try fm.createDirectory(at: source, withIntermediateDirectories: true)
+        let old = destination.appendingPathComponent("old.txt")
+        let new = destination.appendingPathComponent("新.txt")
+        try Data("original".utf8).write(to: old)
+        try Data("replacement".utf8).write(to: source.appendingPathComponent(new.lastPathComponent))
+
+        do {
+            try FileBrowserIO.importItem(from: source.appendingPathComponent("missing"), to: destination) {
+                preconditionFailure("Registered a missing source")
+            }
+            preconditionFailure("Imported a missing source")
+        } catch is CocoaError {
+            let saved = try Data(contentsOf: old)
+            precondition(saved == Data("original".utf8))
+        }
+
+        do {
+            try FileBrowserIO.importItem(from: source, to: destination) {
+                precondition(fm.fileExists(atPath: new.path))
+                throw FixtureError.registrationFailed
+            }
+            preconditionFailure("Reported a successful import despite failed metadata registration")
+        } catch FixtureError.registrationFailed {
+            let saved = try Data(contentsOf: old)
+            precondition(saved == Data("original".utf8) && !fm.fileExists(atPath: new.path))
+        }
+
+        try FileBrowserIO.importItem(from: source, to: destination) {
+            let installed = try Data(contentsOf: new)
+            precondition(installed == Data("replacement".utf8))
+        }
+        let remaining = try fm.contentsOfDirectory(atPath: originals.path)
+        precondition(remaining == ["project"] && !fm.fileExists(atPath: old.path))
     }
 
     private static func testASCIIPrefix() {

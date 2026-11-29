@@ -117,7 +117,8 @@ final class ChatStore {
     }
     func session(for id: String) -> ChatSession? { sessions[id] }
     func updateSession(_ session: ChatSession) { sessions[session.id] = session }
-    func loadMessages(for id: String) -> [ChatMessage] { transcripts[id] ?? [] }
+    func loadMessages(for id: String) async -> [ChatMessage] { savedMessages(for: id) }
+    func savedMessages(for id: String) -> [ChatMessage] { transcripts[id] ?? [] }
     func saveMessages(_ messages: [ChatMessage], for id: String) {
         transcripts[id] = messages
         transcriptSaveCount += 1

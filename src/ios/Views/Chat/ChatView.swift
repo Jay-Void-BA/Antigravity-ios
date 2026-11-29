@@ -138,6 +138,7 @@ struct ChatView: View {
                     } label: {
                         Label("Clear Transcript", systemImage: "trash")
                     }
+                    .disabled(vm.isLoadingHistory)
                 } label: {
                     Label("More Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
                 }
@@ -201,7 +202,11 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
-                        if vm.messages.isEmpty {
+                        if vm.isLoadingHistory {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 24)
+                        } else if vm.messages.isEmpty {
                             emptyStarterView
                         } else {
                             ForEach(vm.messages) { message in

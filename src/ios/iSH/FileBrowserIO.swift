@@ -14,6 +14,43 @@ struct FileEntry: Identifiable, Sendable {
 }
 
 enum FileBrowserIO {
+    static func importItem(from source: URL, to destination: URL, register: () throws -> Void) throws {
+        let fm = FileManager.default
+        let staged = fm.temporaryDirectory.appendingPathComponent("agy-import-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staged) }
+
+        #if canImport(Darwin)
+        let accessing = source.startAccessingSecurityScopedResource()
+        defer { if accessing { source.stopAccessingSecurityScopedResource() } }
+        #endif
+        try fm.copyItem(at: source, to: staged)
+        try replaceItem(at: destination, with: staged, register: register)
+    }
+
+    static func replaceItem(at destination: URL, with staged: URL, register: () throws -> Void = {}) throws {
+        let fm = FileManager.default
+        let hadExisting = destination.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            var info = stat()
+            return lstat(path, &info) == 0
+        }
+        let backup = destination.deletingLastPathComponent()
+            .appendingPathComponent(".agy-replaced-\(UUID().uuidString)")
+        if hadExisting { try fm.moveItem(at: destination, to: backup) }
+
+        var installed = false
+        do {
+            try fm.moveItem(at: staged, to: destination)
+            installed = true
+            try register()
+        } catch {
+            if installed { try fm.removeItem(at: destination) }
+            if hadExisting { try fm.moveItem(at: backup, to: destination) }
+            throw error
+        }
+        if hadExisting { try? fm.removeItem(at: backup) }
+    }
+
     static func list(in directory: URL, showHidden: Bool) async -> [FileEntry] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey]
         var options: FileManager.DirectoryEnumerationOptions = [.skipsSubdirectoryDescendants]

@@ -16,10 +16,8 @@ final class RootfsManager {
 
     private init() {}
 
-    var rootfsPath: URL {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return documents.appendingPathComponent("alpine-rootfs")
-    }
+    let rootfsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("alpine-rootfs", isDirectory: true)
 
     var dataPath: URL {
         rootfsPath.appendingPathComponent("data")
@@ -103,7 +101,7 @@ final class RootfsManager {
         try FakefsMetadata.write(metadata, to: staging.appendingPathComponent("meta.db"))
         try currentArch.write(to: staging.appendingPathComponent(archTagPath.lastPathComponent),
                               atomically: true, encoding: .utf8)
-        try replaceDirectory(at: rootfsPath, with: staging)
+        try FileBrowserIO.replaceItem(at: rootfsPath, with: staging)
 
         UserDefaults.standard.set(true, forKey: "rootfs.freshInstall")
         progress?(1.0, "Alpine Linux installed")
@@ -151,26 +149,46 @@ final class RootfsManager {
         let staging = dataPath.appendingPathComponent(".root-restore-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: staging) }
         try fm.copyItem(at: backupURL, to: staging)
-        try replaceDirectory(at: userDataPath, with: staging)
-        registerSubtreeInMetaDB(hostRoot: userDataPath)
+        try FileBrowserIO.replaceItem(at: userDataPath, with: staging) {
+            try FakefsMetadata.write(metadata(forSubtree: userDataPath), to: metadataDatabase)
+        }
     }
 
-    private func replaceDirectory(at destination: URL, with staged: URL) throws {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: destination.path) else {
-            try fm.moveItem(at: staged, to: destination)
-            return
+    func importFiles(_ sourceURLs: [URL], into directory: URL) async -> (count: Int, error: String?) {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: self.importFilesOnDisk(sourceURLs, into: directory))
+            }
         }
-        let previous = destination.deletingLastPathComponent()
-            .appendingPathComponent(".\(destination.lastPathComponent)-previous-\(UUID().uuidString)")
-        try fm.moveItem(at: destination, to: previous)
-        do {
-            try fm.moveItem(at: staged, to: destination)
-        } catch {
-            try fm.moveItem(at: previous, to: destination)
-            throw error
+    }
+
+    private func importFilesOnDisk(_ sourceURLs: [URL], into directory: URL) -> (count: Int, error: String?) {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        let root = dataPath.resolvingSymlinksInPath().pathComponents
+        let selected = directory.resolvingSymlinksInPath().pathComponents
+        guard selected.starts(with: root) else {
+            return (0, CocoaError(.fileWriteInvalidFileName).localizedDescription)
         }
-        try? fm.removeItem(at: previous)
+        let parent = selected.dropFirst(root.count).reduce(dataPath) { $0.appendingPathComponent($1) }
+        var count = 0
+        var firstError: String?
+        for source in sourceURLs {
+            do {
+                let name = source.lastPathComponent
+                guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+                    throw CocoaError(.fileWriteInvalidFileName)
+                }
+                let destination = parent.appendingPathComponent(name)
+                try FileBrowserIO.importItem(from: source, to: destination) {
+                    try FakefsMetadata.write(metadata(forSubtree: destination), to: metadataDatabase)
+                }
+                count += 1
+            } catch {
+                if firstError == nil { firstError = error.localizedDescription }
+            }
+        }
+        return (count, firstError)
     }
 
     func applyDefaultMountOverlay() {
@@ -248,6 +266,8 @@ final class RootfsManager {
 
     // MARK: - Fakefs meta.db SQLite helpers
 
+    private var metadataDatabase: URL { rootfsPath.appendingPathComponent("meta.db") }
+
     func ensureFakefsMetadata(for linuxPath: String, isDirectory: Bool, mode: UInt32? = nil) {
         writeMetadata([.init(path: linuxPath, mode: mode ?? (isDirectory ? 0o040755 : 0o100644))])
     }
@@ -268,7 +288,7 @@ final class RootfsManager {
 
     private func writeMetadata(_ entries: [FakefsMetadata.Entry]) {
         do {
-            try FakefsMetadata.write(entries, to: rootfsPath.appendingPathComponent("meta.db"))
+            try FakefsMetadata.write(entries, to: metadataDatabase)
         } catch {
             logger.error("Could not register Linux file metadata: \(error.localizedDescription)")
         }
@@ -276,32 +296,48 @@ final class RootfsManager {
 
     func removeFakefsPath(_ linuxPath: String) {
         do {
-            try FakefsMetadata.remove(linuxPath, from: rootfsPath.appendingPathComponent("meta.db"))
+            try FakefsMetadata.remove(linuxPath, from: metadataDatabase)
         } catch {
             logger.error("Could not remove Linux file metadata: \(error.localizedDescription)")
         }
     }
 
     func registerSubtreeInMetaDB(hostRoot: URL, executablePaths: Set<String> = []) {
+        do {
+            try FakefsMetadata.write(metadata(forSubtree: hostRoot, executablePaths: executablePaths), to: metadataDatabase)
+        } catch {
+            logger.error("Could not register Linux file metadata: \(error.localizedDescription)")
+        }
+    }
+
+    private func metadata(forSubtree hostRoot: URL, executablePaths: Set<String> = []) throws -> [FakefsMetadata.Entry] {
         let fm = FileManager.default
-        guard let rootLinux = linuxPath(forHostURL: hostRoot) else { return }
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: hostRoot.path, isDirectory: &isDir) else { return }
+        guard let rootLinux = linuxPath(forHostURL: hostRoot) else { throw CocoaError(.fileWriteInvalidFileName) }
+        let keys: Set<URLResourceKey> = [.isDirectoryKey]
+        let isDirectory = try hostRoot.resourceValues(forKeys: keys).isDirectory == true
 
         var entries = Self.parentMetadata(for: rootLinux)
         func append(_ path: String, directory: Bool) {
             let mode: UInt32 = directory ? 0o040755 : (executablePaths.contains(path) ? 0o100755 : 0o100644)
             entries.append(.init(path: path, mode: mode))
         }
-        append(rootLinux, directory: isDir.boolValue)
+        append(rootLinux, directory: isDirectory)
 
-        if isDir.boolValue, let enumerator = fm.enumerator(at: hostRoot, includingPropertiesForKeys: [.isDirectoryKey]) {
-            while let child = enumerator.nextObject() as? URL {
-                guard let childLinux = linuxPath(forHostURL: child),
-                      let directory = try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory else { continue }
-                append(childLinux, directory: directory)
+        if isDirectory {
+            var listingError: Error?
+            guard let enumerator = fm.enumerator(at: hostRoot, includingPropertiesForKeys: Array(keys), errorHandler: { _, error in
+                listingError = error
+                return false
+            }) else {
+                throw CocoaError(.fileReadUnknown)
             }
+            let prefix = rootLinux == "/" ? "/" : rootLinux + "/"
+            while let child = enumerator.nextObject() as? URL {
+                let relative = child.pathComponents.suffix(enumerator.level).joined(separator: "/")
+                append(prefix + relative, directory: try child.resourceValues(forKeys: keys).isDirectory == true)
+            }
+            if let listingError { throw listingError }
         }
-        writeMetadata(entries)
+        return entries
     }
 }

@@ -164,9 +164,14 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Transcripts
 
-    func loadMessages(for sessionId: String) -> [ChatMessage] {
+    func loadMessages(for sessionId: String) async -> [ChatMessage] {
         guard session(for: sessionId) != nil else { return [] }
-        return transcriptFiles.loadMessages(for: sessionId)
+        let messages = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [transcriptFiles] in
+                continuation.resume(returning: transcriptFiles.loadMessages(for: sessionId))
+            }
+        }
+        return session(for: sessionId) == nil ? [] : messages
     }
 
     func saveMessages(_ messages: [ChatMessage], for sessionId: String) {

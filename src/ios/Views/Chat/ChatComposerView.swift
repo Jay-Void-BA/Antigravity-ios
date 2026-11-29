@@ -241,7 +241,8 @@ struct ChatComposerView: View {
 
     private var submitButton: some View {
         let isStreaming = vm.isStreaming
-        let canSend = !vm.pendingAttachments.isEmpty || !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSend = !vm.isLoadingHistory &&
+            (!vm.pendingAttachments.isEmpty || !vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let fill = isStreaming ? Color.red : (canSend ? ChatColors.sendButton : ChatColors.sendButtonDisabled)
         let foreground = isStreaming ? Color.white : (canSend ? ChatColors.background : Color.secondary)
 

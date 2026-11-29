@@ -8,6 +8,7 @@ private struct TestFailure: Error {
 @MainActor
 struct ACPRegression {
     static func main() async throws {
+        try await testHistoryLoading()
         try await testACPTurns()
         try await testStreamTurn()
         try await testFileMentions()
@@ -18,10 +19,31 @@ struct ACPRegression {
         print("Default agent launch, ACP approval, streaming, storage, and chat rendering input checks passed")
     }
 
+    private static func testHistoryLoading() async throws {
+        let store = ChatStore.shared
+        let session = store.createSession()
+        let original = ChatMessage(role: .user, text: "Keep my previous conversation")
+        store.saveMessages([original], for: session.id)
+        let saveCount = store.transcriptSaveCount
+        let vm = ChatViewModelStore.shared.viewModel(for: session.id)
+        vm.inputText = "My next question"
+        vm.sendMessage()
+        vm.checkpointNow()
+        try require(vm.isLoadingHistory && !vm.isStreaming && vm.inputText == "My next question",
+                    "Sending during the first read discarded the draft or started a turn early")
+        try require(store.transcriptSaveCount == saveCount, "The loading state replaced the saved transcript")
+
+        try await waitFor("restore the transcript") { !vm.isLoadingHistory }
+        try require(vm.messages == [original] && vm.inputText == "My next question", "The saved transcript or draft was lost")
+        vm.checkpointNow()
+        try require(store.transcriptSaveCount == saveCount, "Loading an unchanged conversation queued a rewrite")
+    }
+
     private static func testACPTurns() async throws {
         let store = ChatStore.shared
         let first = ChatViewModelStore.shared.viewModel(for: store.createSession().id)
         let second = ChatViewModelStore.shared.viewModel(for: store.createSession().id)
+        try await waitFor("prepare new conversations") { !first.isLoadingHistory && !second.isLoadingHistory }
         first.changeWorkspace("/root/first")
         second.changeWorkspace("/root/second")
 
@@ -115,7 +137,7 @@ struct ACPRegression {
         try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "checkpoint"]], on: process)
         first.checkpointNow()
         try require(
-            store.loadMessages(for: first.sessionId).last?.blocks.last?.content == chunks.joined() + "checkpoint",
+            store.savedMessages(for: first.sessionId).last?.blocks.last?.content == chunks.joined() + "checkpoint",
             "Immediate checkpoint lost pending text"
         )
         try update(session: "first", kind: "agent_message_chunk", fields: ["content": ["text": "!"]], on: process)
@@ -129,7 +151,7 @@ struct ACPRegression {
         try require(first.messages.last?.blocks.last?.id == textBlockId, "Chunk batches replaced the active block ID")
         try require(first.messages.last?.blocks.last?.content == chunks.joined() + "checkpoint!", "Turn completion lost pending text")
         try require(first.session.totalInputTokens == 7, "Usage was lost")
-        try require(store.loadMessages(for: first.sessionId) == first.messages, "Final command output was not checkpointed")
+        try require(store.savedMessages(for: first.sessionId) == first.messages, "Final command output was not checkpointed")
         let savesBefore = store.transcriptSaveCount
         ChatViewModelStore.shared.checkpointAllActive()
         ChatViewModelStore.shared.checkpointAllActive()
@@ -149,7 +171,7 @@ struct ACPRegression {
         try await waitFor("cancelled turn to finish") { !first.isStreaming }
         try require(store.pendingApprovalSessionIds.isEmpty, "Cancellation left a sidebar badge")
         try require(
-            store.loadMessages(for: first.sessionId).last?.blocks.last?.content == "Partial reply",
+            store.savedMessages(for: first.sessionId).last?.blocks.last?.content == "Partial reply",
             "Cancellation lost the already received text"
         )
 
@@ -183,6 +205,7 @@ struct ACPRegression {
         AppSettings.shared.engineTransport = .streamJSON
         defer { AppSettings.shared.engineTransport = .acp }
         let chat = ChatViewModel(sessionId: ChatStore.shared.createSession().id)
+        try await waitFor("prepare the headless conversation") { !chat.isLoadingHistory }
         chat.inputText = "Run pwd"
         chat.sendMessage()
         try await waitFor("start stream-JSON") { ISHInteractiveProcess.launched.count == 3 }

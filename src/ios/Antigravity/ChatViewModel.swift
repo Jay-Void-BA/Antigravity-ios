@@ -71,6 +71,7 @@ final class ChatViewModel: ObservableObject {
     @Published private(set) var messages: [ChatMessage] = [] {
         didSet { hasUnqueuedTranscriptChanges = true }
     }
+    @Published private(set) var isLoadingHistory = true
     @Published var inputText: String = ""
     @Published var pendingAttachments: [ChatAttachment] = []
 
@@ -104,6 +105,7 @@ final class ChatViewModel: ObservableObject {
     private var turnTransport: EngineTransportMode?
     private var isStopping = false
     private var activeAssistantMessageId: String?
+    private var historyLoadTask: Task<Void, Never>?
     private var hasUnqueuedTranscriptChanges = false
     private var checkpointTask: Task<Void, Never>?
     private var mentionSearchTask: Task<Void, Never>?
@@ -127,10 +129,20 @@ final class ChatViewModel: ObservableObject {
         self.selectedModel = existing.modelId
         self.selectedThoughtLevel = existing.thoughtLevel
         self.selectedMode = existing.modeId
-        self.messages = ChatStore.shared.loadMessages(for: sessionId)
-        self.hasUnqueuedTranscriptChanges = false
-
         subscribeACPEvents()
+        historyLoadTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let history = await ChatStore.shared.loadMessages(for: sessionId)
+            guard let self, !Task.isCancelled else { return }
+            self.messages = history
+            self.hasUnqueuedTranscriptChanges = false
+            self.isLoadingHistory = false
+            self.historyLoadTask = nil
+        }
+    }
+
+    deinit {
+        historyLoadTask?.cancel()
     }
 
     private func subscribeACPEvents() {
@@ -229,6 +241,7 @@ final class ChatViewModel: ObservableObject {
     // MARK: - Sending Messages
 
     func sendMessage() {
+        guard !isLoadingHistory else { return }
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty || !pendingAttachments.isEmpty else { return }
         let clearsTranscript = trimmed == "/clear" || trimmed == "/new"
