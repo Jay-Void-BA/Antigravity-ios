@@ -28,6 +28,9 @@ before compiling iOS static libraries and the native macOS rootfs builder:
 6. fs/poll.c:
    - Exempt long-lived `agy` / `antigravity` ACP server processes from the 60s
      non-TTY idle safety-valve auto-exit.
+7. kernel/futex.c:
+   - Use the guest's clock for absolute FUTEX_WAIT_BITSET deadlines to prevent
+     timed waits from expiring early and making callers spin.
 """
 
 import os
@@ -823,6 +826,26 @@ def patch_poll_idle_valve(ish_dir: str) -> None:
     )
 
 
+def patch_futex_deadline_clock(ish_dir: str) -> None:
+    # Backport from OpenMinis/ish-arm64 (GPL-3.0):
+    # https://github.com/OpenMinis/ish-arm64/commit/fd92a65809ede634c2ef1e500ea7a28916c55662
+    clock_selection = "clock_gettime((op & FUTEX_CLOCK_REALTIME_) ? CLOCK_REALTIME : CLOCK_MONOTONIC, &now);"
+    replace_once(
+        os.path.join(ish_dir, "kernel", "futex.c"),
+        "        if (cmd == FUTEX_WAIT_BITSET_) {\n"
+        "            // FUTEX_WAIT_BITSET uses absolute CLOCK_REALTIME timeout;\n"
+        "            // convert to relative for our futex_wait implementation.\n"
+        "            struct timespec now;\n"
+        "            clock_gettime(CLOCK_REALTIME, &now);",
+        "        if (cmd == FUTEX_WAIT_BITSET_) {\n"
+        "            // Convert the absolute deadline using the caller's clock.\n"
+        "            struct timespec now;\n"
+        f"            {clock_selection}",
+        clock_selection,
+        "kernel/futex.c (respect FUTEX_WAIT_BITSET deadline clock)",
+    )
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} <path-to-deps/ish>", file=sys.stderr)
@@ -834,6 +857,7 @@ def main() -> None:
     patch_pty_tty(ish_dir)
     patch_pidfd_and_wait(ish_dir)
     patch_poll_idle_valve(ish_dir)
+    patch_futex_deadline_clock(ish_dir)
 
 
 if __name__ == "__main__":

@@ -217,3 +217,56 @@ assert "WORKER_EXIT=17" in result.stdout, (result.returncode, result.stdout, res
 assert "WORKER_OUTPUT_OK" in result.stdout, result.stdout
 print("OK: worker output and thread-group exit status returned")
 PY
+
+echo "==> 6. Verifying futex timeout clocks inside iSH-ARM64..."
+python3 - "$ISH_BIN" "$ROOTFS_DIR" <<'PY'
+import subprocess
+import sys
+
+result = subprocess.run(
+    [sys.argv[1], "-f", sys.argv[2], "/usr/bin/python3", "-c", """
+import ctypes
+import errno
+import time
+
+SYS_FUTEX = 98  # Linux aarch64
+FUTEX_WAIT = 0
+FUTEX_WAIT_BITSET = 9
+FUTEX_PRIVATE_FLAG = 128
+FUTEX_CLOCK_REALTIME = 256
+FUTEX_BITSET_MATCH_ANY = 0xffffffff
+WAIT_NS = 200_000_000
+MIN_WAIT_NS = 100_000_000
+
+class Timespec(ctypes.Structure):
+    _fields_ = [("sec", ctypes.c_long), ("nsec", ctypes.c_long)]
+
+syscall = ctypes.CDLL(None, use_errno=True).syscall
+syscall.argtypes = (ctypes.c_long,)
+syscall.restype = ctypes.c_long
+word = ctypes.c_uint32(0)
+
+def check_timeout(label, op, timeout_ns, minimum_ns):
+    timeout = Timespec(*divmod(timeout_ns, 1_000_000_000))
+    start = time.monotonic_ns()
+    result = syscall(SYS_FUTEX, ctypes.byref(word), ctypes.c_long(op), ctypes.c_long(0),
+                     ctypes.byref(timeout), ctypes.c_void_p(), ctypes.c_long(FUTEX_BITSET_MATCH_ANY))
+    error = ctypes.get_errno()
+    elapsed_ns = time.monotonic_ns() - start
+    assert (result, error) == (-1, errno.ETIMEDOUT), (label, result, error)
+    assert elapsed_ns >= minimum_ns, f"{label} expired early after {elapsed_ns / 1e6:.1f} ms"
+    print(f"{label}: {elapsed_ns / 1e6:.1f} ms", flush=True)
+
+private_bitset = FUTEX_WAIT_BITSET | FUTEX_PRIVATE_FLAG
+check_timeout("monotonic (private)", private_bitset, time.monotonic_ns() + WAIT_NS, MIN_WAIT_NS)
+check_timeout("monotonic (shared)", FUTEX_WAIT_BITSET, time.monotonic_ns() + WAIT_NS, MIN_WAIT_NS)
+check_timeout("realtime", private_bitset | FUTEX_CLOCK_REALTIME, time.time_ns() + WAIT_NS, MIN_WAIT_NS)
+check_timeout("relative", FUTEX_WAIT | FUTEX_PRIVATE_FLAG, WAIT_NS, MIN_WAIT_NS)
+check_timeout("expired deadline", private_bitset, 0, 0)
+print("FUTEX_TIMEOUT_CLOCKS_OK", flush=True)
+"""],
+    stdout=subprocess.PIPE, text=True, check=True, timeout=30,
+)
+print(result.stdout, end="")
+assert "FUTEX_TIMEOUT_CLOCKS_OK" in result.stdout, result.stdout
+PY
