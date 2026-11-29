@@ -212,13 +212,14 @@ final class ChatViewModel: ObservableObject {
             at: workspace, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
         ) else { return [] }
 
-        let prefix = workspace.path.hasSuffix("/") ? workspace.path : workspace.path + "/"
+        let searchTerm = query.precomposedStringWithCanonicalMapping
         var matches: [String] = []
         while !Task.isCancelled, matches.count < 25, let url = enumerator.nextObject() as? URL {
-            let path = url.path
-            guard path.hasPrefix(prefix) else { continue }
-            let relativePath = String(path.dropFirst(prefix.count))
-            if query.isEmpty || relativePath.range(of: query, options: .caseInsensitive) != nil {
+            // The enumerator may return a canonical URL while the workspace
+            // uses a symlink or an alternate system path such as /var.
+            let relativePath = url.pathComponents.suffix(enumerator.level).joined(separator: "/")
+            if searchTerm.isEmpty || relativePath.precomposedStringWithCanonicalMapping
+                .range(of: searchTerm, options: .caseInsensitive) != nil {
                 matches.append(relativePath)
             }
         }

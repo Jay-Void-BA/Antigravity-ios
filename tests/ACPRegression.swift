@@ -208,14 +208,17 @@ struct ACPRegression {
 
     private static func testFileMentions() async throws {
         let workspace = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let sources = workspace.appendingPathComponent("Sources")
+        let data = workspace.appendingPathComponent("data")
+        let sources = data.appendingPathComponent("Sources")
+        let alias = workspace.appendingPathComponent("workspace-link")
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workspace) }
-        try Data().write(to: sources.appendingPathComponent("Résumé.swift"))
-        try Data().write(to: workspace.appendingPathComponent(".Résumé.swift"))
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: data)
+        try Data().write(to: sources.appendingPathComponent("Résumé.swift".decomposedStringWithCanonicalMapping))
+        try Data().write(to: data.appendingPathComponent(".Résumé.swift"))
 
         let chat = ChatViewModel(sessionId: ChatStore.shared.createSession().id)
-        chat.changeWorkspace(workspace.path)
+        chat.changeWorkspace(alias.path)
         chat.inputText = "@unused"
         chat.onInputChanged(chat.inputText)
         chat.inputText = "@résUMÉ"
