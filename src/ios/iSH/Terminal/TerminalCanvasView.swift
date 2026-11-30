@@ -837,9 +837,6 @@ final class TerminalScrollContainerView: UIView {
         }
 
         for (i, line) in lines.enumerated() {
-            if runText.capacity < line.count {
-                runText.reserveCapacity(line.count)
-            }
             for cell in line {
                 if cell.isWideTrailer { continue }
 
