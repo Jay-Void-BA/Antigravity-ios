@@ -367,3 +367,19 @@
 "Start Dictation" = "开始语音输入";
 "Stop Dictation" = "停止语音输入";
 "Stop Generation" = "停止生成";
+
+/* Auto-scroll, auto-allow, steps, keep-alive & Live Activities */
+"Active" = "运行中";
+"All steps completed" = "全部步骤已完成";
+"Auto-Allow" = "自动允许";
+"Auto-Allow Permissions" = "自动允许权限";
+"Auto-Scroll" = "自动下滑";
+"Auto-Scroll in Chat" = "聊天自动下滑";
+"Background Keep-Alive" = "后台保活";
+"Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background." = "后台保活通过与其他媒体混音的静音音频，让本地 Alpine Linux 与 Antigravity 任务在后台继续运行。";
+"Completed" = "已完成";
+"Failed" = "执行失败";
+"Live Activities" = "实时活动";
+"Off" = "已关闭";
+"Standby" = "待机";
+"Steps" = "执行步骤";

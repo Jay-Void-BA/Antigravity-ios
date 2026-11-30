@@ -367,3 +367,19 @@
 "Start Dictation" = "음성 입력 시작";
 "Stop Dictation" = "음성 입력 중지";
 "Stop Generation" = "생성 중지";
+
+/* Auto-scroll, auto-allow, steps, keep-alive & Live Activities */
+"Active" = "활성";
+"All steps completed" = "모든 단계가 완료되었습니다";
+"Auto-Allow" = "자동 허용";
+"Auto-Allow Permissions" = "권한 자동 허용";
+"Auto-Scroll" = "자동 스크롤";
+"Auto-Scroll in Chat" = "채팅 자동 스크롤";
+"Background Keep-Alive" = "백그라운드 유지";
+"Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background." = "백그라운드 유지는 다른 미디어와 혼합되는 무음 오디오를 사용하여 앱이 백그라운드에 있는 동안에도 로컬 Alpine Linux와 Antigravity 작업을 계속 실행합니다.";
+"Completed" = "완료됨";
+"Failed" = "실패";
+"Live Activities" = "실시간 현황";
+"Off" = "꺼짐";
+"Standby" = "대기";
+"Steps" = "단계";

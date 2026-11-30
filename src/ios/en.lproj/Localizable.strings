@@ -367,3 +367,19 @@
 "Start Dictation" = "Start Dictation";
 "Stop Dictation" = "Stop Dictation";
 "Stop Generation" = "Stop Generation";
+
+/* Auto-scroll, auto-allow, steps, keep-alive & Live Activities */
+"Active" = "Active";
+"All steps completed" = "All steps completed";
+"Auto-Allow" = "Auto-Allow";
+"Auto-Allow Permissions" = "Auto-Allow Permissions";
+"Auto-Scroll" = "Auto-Scroll";
+"Auto-Scroll in Chat" = "Auto-Scroll in Chat";
+"Background Keep-Alive" = "Background Keep-Alive";
+"Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background." = "Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background.";
+"Completed" = "Completed";
+"Failed" = "Failed";
+"Live Activities" = "Live Activities";
+"Off" = "Off";
+"Standby" = "Standby";
+"Steps" = "Steps";

@@ -5,10 +5,14 @@
 
 import SwiftUI
 
-struct ThinkingBlockView: View {
+struct ThinkingBlockView: View, Equatable {
     let content: String
     let isStreaming: Bool
     @State private var isExpanded = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.content == rhs.content && lhs.isStreaming == rhs.isStreaming
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -53,9 +57,13 @@ struct ThinkingBlockView: View {
     }
 }
 
-struct ToolCapsuleView: View {
+struct ToolCapsuleView: View, Equatable {
     let block: ChatBlock
     var onTapDetail: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block
+    }
 
     private var iconInfo: (name: String, color: Color) {
         let n = (block.toolName ?? block.toolKind ?? "").lowercased()
@@ -208,6 +216,149 @@ struct ToolDetailSheet: View {
             }
             .padding(10)
             .background(ChatColors.codeBg, in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+struct PlanStepsBarView: View, Equatable {
+    let steps: [ACPPlanStep]
+    @State private var isExpanded = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.steps == rhs.steps
+    }
+
+    private var completedCount: Int {
+        steps.reduce(0) { $0 + ($1.status == .done || $1.status == .skipped ? 1 : 0) }
+    }
+
+    private var activeStep: ACPPlanStep? {
+        steps.first(where: { $0.status == .inProgress })
+    }
+
+    private var hasFailure: Bool {
+        steps.contains(where: { $0.status == .failed })
+    }
+
+    private var allFinished: Bool {
+        !steps.isEmpty && steps.allSatisfy { $0.status == .done || $0.status == .skipped }
+    }
+
+    private var summaryTitle: String {
+        if let active = activeStep {
+            return active.title
+        }
+        if allFinished {
+            return AppLocalized("All steps completed")
+        }
+        if let failed = steps.first(where: { $0.status == .failed }) {
+            return failed.title
+        }
+        return steps.first(where: { $0.status == .pending })?.title ?? AppLocalized("Steps")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    headerIcon
+                    Text(summaryTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(completedCount)/\(steps.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .frame(minHeight: 40)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(AppLocalized("Steps")))
+            .accessibilityValue(Text("\(completedCount)/\(steps.count), \(summaryTitle)"))
+
+            if isExpanded {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(steps) { step in
+                            HStack(alignment: .top, spacing: 8) {
+                                stepIcon(for: step.status)
+                                    .frame(width: 16, height: 16)
+                                    .padding(.top, 1)
+                                Text(step.title)
+                                    .font(.footnote.weight(step.status == .inProgress ? .semibold : .regular))
+                                    .foregroundStyle(textColor(for: step.status))
+                                    .strikethrough(step.status == .skipped)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .frame(maxHeight: 200)
+            }
+        }
+        .background(ChatColors.secondaryBg)
+    }
+
+    @ViewBuilder
+    private var headerIcon: some View {
+        if activeStep != nil {
+            ProgressView().controlSize(.mini)
+        } else if hasFailure {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+        } else if allFinished {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(.green)
+        } else {
+            Image(systemName: "checklist")
+                .font(.subheadline)
+                .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    @ViewBuilder
+    private func stepIcon(for status: ACPPlanStepStatus) -> some View {
+        switch status {
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.green)
+        case .inProgress:
+            ProgressView().controlSize(.mini)
+        case .pending:
+            Image(systemName: "circle")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        case .skipped:
+            Image(systemName: "minus.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .failed:
+            Image(systemName: "xmark.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+    }
+
+    private func textColor(for status: ACPPlanStepStatus) -> Color {
+        switch status {
+        case .inProgress: return .primary
+        case .done, .skipped, .pending: return .secondary
+        case .failed: return .red
         }
     }
 }

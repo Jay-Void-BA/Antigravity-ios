@@ -5,13 +5,19 @@
 
 import SwiftUI
 
-struct ChatMessageRowView: View {
+struct ChatMessageRowView: View, Equatable {
     @ScaledMetric(relativeTo: .body) private var bodySize = 15.5
 
     let message: ChatMessage
     let isActiveMessage: Bool
     let fontScale: Double
     let onTapToolDetail: (ChatBlock) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message
+            && lhs.isActiveMessage == rhs.isActiveMessage
+            && lhs.fontScale == rhs.fontScale
+    }
 
     var body: some View {
         if message.role == .user {
@@ -93,6 +99,7 @@ struct ChatMessageRowView: View {
                         content: block.content,
                         isStreaming: isActiveMessage && message.blocks.last?.id == block.id
                     )
+                    .equatable()
                 case .text:
                     if !block.content.isEmpty {
                         MarkdownView(text: block.content, fontScale: fontScale)
@@ -102,6 +109,7 @@ struct ChatMessageRowView: View {
                     ToolCapsuleView(block: block) {
                         onTapToolDetail(block)
                     }
+                    .equatable()
                 case .info:
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")

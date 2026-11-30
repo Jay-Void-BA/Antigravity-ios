@@ -367,3 +367,19 @@
 "Start Dictation" = "音声入力を開始";
 "Stop Dictation" = "音声入力を停止";
 "Stop Generation" = "生成を停止";
+
+/* Auto-scroll, auto-allow, steps, keep-alive & Live Activities */
+"Active" = "動作中";
+"All steps completed" = "すべてのステップが完了しました";
+"Auto-Allow" = "自動許可";
+"Auto-Allow Permissions" = "権限を自動許可";
+"Auto-Scroll" = "自動スクロール";
+"Auto-Scroll in Chat" = "チャットを自動スクロール";
+"Background Keep-Alive" = "バックグラウンド維持";
+"Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background." = "バックグラウンド維持は他のメディアとミックスされる無音オーディオを使用して、バックグラウンドでもローカルの Alpine Linux と Antigravity タスクを継続します。";
+"Completed" = "完了";
+"Failed" = "失敗";
+"Live Activities" = "ライブアクティビティ";
+"Off" = "オフ";
+"Standby" = "待機中";
+"Steps" = "ステップ";

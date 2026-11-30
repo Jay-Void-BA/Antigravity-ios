@@ -67,6 +67,9 @@ final class AppSettings: ObservableObject {
     @AppStorage("fabOnLeft") var fabOnLeft: Bool = false
     @AppStorage("engineTransport") var engineTransportRaw: String = EngineTransportMode.acp.rawValue
     @AppStorage("defaultWorkspace") var defaultWorkspace: String = "/root/workspace"
+    @AppStorage("autoScrollEnabled") var autoScrollEnabled: Bool = true
+    @AppStorage("backgroundKeepAliveEnabled") var backgroundKeepAliveEnabled: Bool = true
+    @AppStorage("liveActivitiesEnabled") var liveActivitiesEnabled: Bool = true
     @AppStorage("backgroundGovernorEnabled") var backgroundGovernorEnabled: Bool = true
     @AppStorage("notifyOnCompletion") var notifyOnCompletion: Bool = true
     @AppStorage("notifyOnPermission") var notifyOnPermission: Bool = true

@@ -254,6 +254,80 @@ struct ACPPendingPermission: Identifiable, Equatable {
     let toolCall: ACPToolCallPayload
     let options: [ACPPermissionOption]
     var id: JSONRPCID { rpcId }
+
+    var preferredAllowOption: ACPPermissionOption? {
+        if let once = options.first(where: { $0.kind == "allow_once" }) {
+            return once
+        }
+        if let allow = options.first(where: { $0.kind?.hasPrefix("allow") == true }) {
+            return allow
+        }
+        return options.first { option in
+            let lowerId = option.optionId.lowercased()
+            let isReject = option.kind?.contains("reject") == true
+                || lowerId.contains("deny")
+                || lowerId.contains("reject")
+            return !isReject && lowerId.contains("allow")
+        }
+    }
+
+    var preferredRejectOption: ACPPermissionOption? {
+        if let once = options.first(where: { $0.kind == "reject_once" }) {
+            return once
+        }
+        if let reject = options.first(where: { $0.kind?.contains("reject") == true }) {
+            return reject
+        }
+        return options.first { option in
+            let lowerId = option.optionId.lowercased()
+            return lowerId.contains("deny") || lowerId.contains("reject")
+        }
+    }
+}
+
+enum ACPPlanStepStatus: String, Codable, Equatable, Sendable {
+    case pending
+    case inProgress = "in_progress"
+    case done
+    case skipped
+    case failed
+
+    init(wireValue: String?) {
+        switch wireValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "done", "completed", "complete": self = .done
+        case "in_progress", "in-progress", "running", "active": self = .inProgress
+        case "skipped", "cancelled", "canceled": self = .skipped
+        case "failed", "error": self = .failed
+        default: self = .pending
+        }
+    }
+}
+
+struct ACPPlanStep: Identifiable, Codable, Equatable, Sendable {
+    var index: Int
+    var title: String
+    var status: ACPPlanStepStatus
+    var priority: String?
+    var id: String { "\(index)-\(title)" }
+
+    static func parseList(_ values: [JSONValue]) -> [ACPPlanStep] {
+        var steps: [ACPPlanStep] = []
+        steps.reserveCapacity(values.count)
+        for val in values {
+            guard let o = val.objectValue else { continue }
+            let title = (o["content"]?.stringValue ?? o["title"]?.stringValue ?? o["description"]?.stringValue ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { continue }
+            let status = ACPPlanStepStatus(wireValue: o["status"]?.stringValue)
+            steps.append(ACPPlanStep(
+                index: steps.count,
+                title: title,
+                status: status,
+                priority: o["priority"]?.stringValue
+            ))
+        }
+        return steps
+    }
 }
 
 struct ACPSessionSummary: Identifiable, Equatable {
@@ -293,6 +367,8 @@ enum ACPEvent {
     case toolCall(sessionId: String, payload: ACPToolCallPayload)
     case toolCallUpdate(sessionId: String, payload: ACPToolCallPayload)
     case permissionRequest(ACPPendingPermission)
+    case permissionResolved(rpcId: JSONRPCID, sessionId: String)
+    case planUpdate(sessionId: String, steps: [ACPPlanStep])
     case availableCommands(sessionId: String, commands: [ACPSlashCommand])
     case usageUpdate(sessionId: String, used: Int, size: Int)
     case sessionTitleUpdate(sessionId: String, title: String)

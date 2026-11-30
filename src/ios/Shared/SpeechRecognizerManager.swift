@@ -10,6 +10,8 @@ import AVFoundation
 
 @MainActor
 final class SpeechRecognizerManager: ObservableObject {
+    private(set) static var isRecordingActive = false
+
     @Published var isRecording = false
     @Published var transcript = ""
     @Published var errorMessage: String?
@@ -70,6 +72,7 @@ final class SpeechRecognizerManager: ObservableObject {
             audioEngine.prepare()
             try audioEngine.start()
             isRecording = true
+            Self.isRecordingActive = true
 
             recognitionTask = speechRecognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
@@ -89,6 +92,7 @@ final class SpeechRecognizerManager: ObservableObject {
     }
 
     func stopRecording() {
+        let wasRecording = isRecording
         if audioEngine.isRunning {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -98,5 +102,9 @@ final class SpeechRecognizerManager: ObservableObject {
         recognitionTask?.cancel()
         recognitionTask = nil
         isRecording = false
+        Self.isRecordingActive = false
+        if wasRecording {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 }

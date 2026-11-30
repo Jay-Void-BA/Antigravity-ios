@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 
 struct ChatComposerView: View {
     @ObservedObject var vm: ChatViewModel
+    @ObservedObject private var settings = AppSettings.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var speech = SpeechRecognizerManager()
     @FocusState private var isFocused: Bool
@@ -129,7 +130,7 @@ struct ChatComposerView: View {
             Menu {
                 Menu("Model") { modelChoices }
                 Menu("Thinking Level") { thoughtChoices }
-                Menu("Mode") { modeChoices }
+                Menu("Mode") { modeMenuContent }
             } label: {
                 actionIcon("Chat Options", systemImage: "slider.horizontal.3")
             }
@@ -166,12 +167,29 @@ struct ChatComposerView: View {
 
     private var modeMenu: some View {
         Menu {
-            modeChoices
+            modeMenuContent
         } label: {
             choicePill(modeLabel, systemImage: modeIcon, tint: modeTint, background: modeTint.opacity(0.14))
         }
         .accessibilityLabel("Mode")
-        .accessibilityValue(Text(selectedModeName))
+        .accessibilityValue(Text(settings.autoSkipPermissions ? AppLocalized("Auto-Allow") : selectedModeName))
+    }
+
+    @ViewBuilder
+    private var modeMenuContent: some View {
+        modeChoices
+        Divider()
+        Toggle(isOn: Binding(
+            get: { settings.autoSkipPermissions },
+            set: { enabled in
+                settings.autoSkipPermissions = enabled
+                if enabled {
+                    AntigravityACPClient.shared.approvePendingPermissions()
+                }
+            }
+        )) {
+            Label("Auto-Allow Permissions", systemImage: "checkmark.shield")
+        }
     }
 
     private var modelChoices: some View {
@@ -368,6 +386,7 @@ struct ChatComposerView: View {
     }
 
     private var modeLabel: String {
+        if settings.autoSkipPermissions { return AppLocalized("Auto-Allow") }
         switch vm.selectedMode {
         case "accept-edits": return AppLocalized("Edits")
         case "auto": return AppLocalized("Auto")
@@ -386,6 +405,7 @@ struct ChatComposerView: View {
     }
 
     private var modeIcon: String {
+        if settings.autoSkipPermissions { return "checkmark.shield.fill" }
         switch vm.selectedMode {
         case "accept-edits": return "pencil"
         case "auto": return "bolt.fill"
@@ -395,6 +415,7 @@ struct ChatComposerView: View {
     }
 
     private var modeTint: Color {
+        if settings.autoSkipPermissions { return .orange }
         switch vm.selectedMode {
         case "auto": return .green
         case "plan": return .purple

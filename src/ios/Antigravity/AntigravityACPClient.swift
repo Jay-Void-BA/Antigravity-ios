@@ -65,6 +65,7 @@ final class AntigravityACPClient: ObservableObject {
     private var loadedSessionIds: Set<String> = []
     private var activePrompts: [String: ActivePrompt] = [:]
     private var pendingPermissions: [JSONRPCID: ACPPendingPermission] = [:]
+    private var planToolCallIds: Set<String> = []
 
     private init() {}
 
@@ -115,10 +116,9 @@ final class AntigravityACPClient: ObservableObject {
 
         let proc = ISHInteractiveProcess()
         // Omitting --agent lets agy create sessions with its built-in agent.
-        var args = ["acp"]
-        if AppSettings.shared.autoSkipPermissions {
-            args.append("--dangerously-skip-permissions")
-        }
+        // Auto-allow is enforced live on `session/request_permission` so toggling
+        // it on or off never requires restarting the ACP process.
+        let args = ["acp"]
 
         let env = AntigravityManager.shared.buildExecutionEnvironment()
         logger.info("Starting local `agy \(args.joined(separator: " "))` in \(cwd)")
@@ -174,6 +174,7 @@ final class AntigravityACPClient: ObservableObject {
         isConnected = false
         loadedSessionIds.removeAll()
         pendingPermissions.removeAll()
+        planToolCallIds.removeAll()
         for prompt in activePrompts.values {
             prompt.cancellation?.cancel()
         }
@@ -387,12 +388,35 @@ final class AntigravityACPClient: ObservableObject {
             return false
         }
         pendingPermissions.removeValue(forKey: request.rpcId)
+        NotificationHelper.shared.removePermissionNotification(permissionId: request.rpcId.description)
+        return true
+    }
+
+    func approvePendingPermissions() {
+        let requests = Array(pendingPermissions.values)
+        for request in requests {
+            guard let option = request.preferredAllowOption else { continue }
+            if respondPermission(request, optionId: option.optionId) {
+                eventSubject.send(.permissionResolved(rpcId: request.rpcId, sessionId: request.sessionId))
+            }
+        }
+    }
+
+    @discardableResult
+    func respondPendingPermission(idKey: String, allow: Bool) -> Bool {
+        guard let request = pendingPermissions.values.first(where: { $0.rpcId.description == idKey }),
+              let option = allow ? request.preferredAllowOption : request.preferredRejectOption else {
+            return false
+        }
+        guard respondPermission(request, optionId: option.optionId) else { return false }
+        eventSubject.send(.permissionResolved(rpcId: request.rpcId, sessionId: request.sessionId))
         return true
     }
 
     private func cancelPendingPermissions(for sessionId: String) {
         for request in pendingPermissions.values.filter({ $0.sessionId == sessionId }) {
             pendingPermissions.removeValue(forKey: request.rpcId)
+            NotificationHelper.shared.removePermissionNotification(permissionId: request.rpcId.description)
             cancelPermission(id: request.rpcId)
         }
     }
@@ -522,8 +546,19 @@ final class AntigravityACPClient: ObservableObject {
                 return
             }
             let req = ACPPendingPermission(rpcId: id, sessionId: sid, toolCall: payload, options: options)
+            if AppSettings.shared.autoSkipPermissions, let allowOption = req.preferredAllowOption {
+                logger.info("Auto-allowing permission \(id) (\(payload.title)) with optionId=\(allowOption.optionId)")
+                if !writePermissionResult(id: id, outcome: ["outcome": "selected", "optionId": allowOption.optionId]) {
+                    stop()
+                }
+                return
+            }
             pendingPermissions[id] = req
-            NotificationHelper.shared.notifyPermissionNeeded(toolTitle: payload.title)
+            NotificationHelper.shared.notifyPermissionNeeded(
+                toolTitle: payload.title,
+                acpSessionId: sid,
+                permissionId: id.description
+            )
             eventSubject.send(.permissionRequest(req))
             return
         }
@@ -554,11 +589,31 @@ final class AntigravityACPClient: ObservableObject {
                 eventSubject.send(.thoughtDelta(sessionId: sid, text: text))
             }
         case "tool_call":
+            if let steps = extractPlanSteps(fromToolCall: update) {
+                eventSubject.send(.planUpdate(sessionId: sid, steps: steps))
+                if isPlanStepsTool(update), let tid = update["toolCallId"]?.stringValue {
+                    planToolCallIds.insert(tid)
+                    return
+                }
+            }
             let tc = parseToolCall(update, isUpdate: false)
             eventSubject.send(.toolCall(sessionId: sid, payload: tc))
         case "tool_call_update":
+            if let steps = extractPlanSteps(fromToolCall: update) {
+                eventSubject.send(.planUpdate(sessionId: sid, steps: steps))
+            }
+            if let tid = update["toolCallId"]?.stringValue, planToolCallIds.contains(tid) {
+                let status = update["status"]?.stringValue
+                if status == "completed" || status == "failed" {
+                    planToolCallIds.remove(tid)
+                }
+                return
+            }
             let tc = parseToolCall(update, isUpdate: true)
             eventSubject.send(.toolCallUpdate(sessionId: sid, payload: tc))
+        case "plan", "plan_update", "steps_update", "steps":
+            let raw = update["entries"]?.arrayValue ?? update["steps"]?.arrayValue ?? []
+            eventSubject.send(.planUpdate(sessionId: sid, steps: ACPPlanStep.parseList(raw)))
         case "available_commands_update":
             let cmds: [ACPSlashCommand] = (update["availableCommands"]?.arrayValue ?? []).compactMap { val in
                 guard let o = val.objectValue, let name = o["name"]?.stringValue else { return nil }
@@ -664,6 +719,24 @@ final class AntigravityACPClient: ObservableObject {
                 options: choices.isEmpty ? nil : choices
             )
         }
+    }
+
+    private func isPlanStepsTool(_ obj: [String: JSONValue]) -> Bool {
+        let name = (obj["name"]?.stringValue ?? "").lowercased()
+        let title = (obj["title"]?.stringValue ?? "").lowercased()
+        return name == "update_steps" || title == "update_steps" || title == "update steps"
+    }
+
+    private func extractPlanSteps(fromToolCall obj: [String: JSONValue]) -> [ACPPlanStep]? {
+        let rawInput = obj["rawInput"]?.objectValue ?? obj["args"]?.objectValue
+        guard let rawSteps = rawInput?["steps"]?.arrayValue ?? rawInput?["entries"]?.arrayValue else {
+            return nil
+        }
+        guard isPlanStepsTool(obj) || rawSteps.contains(where: { $0.objectValue?["status"]?.stringValue != nil }) else {
+            return nil
+        }
+        let parsed = ACPPlanStep.parseList(rawSteps)
+        return parsed.isEmpty && !isPlanStepsTool(obj) ? nil : parsed
     }
 
     private func parseToolCall(_ obj: [String: JSONValue], isUpdate: Bool = false) -> ACPToolCallPayload {

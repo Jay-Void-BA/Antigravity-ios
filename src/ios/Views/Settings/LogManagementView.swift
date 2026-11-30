@@ -31,6 +31,12 @@ struct LogManagementView: View {
                 if let zone = govStatus["zone"] as? String, let running = govStatus["running"] as? Bool {
                     LabeledContent("BG CPU Governor", value: running ? zone : "Idle")
                 }
+                LabeledContent(
+                    "Background Keep-Alive",
+                    value: AppSettings.shared.backgroundKeepAliveEnabled
+                        ? (BackgroundKeepAliveManager.shared.isKeepingAlive ? AppLocalized("Active") : AppLocalized("Standby"))
+                        : AppLocalized("Off")
+                )
                 Button("Refresh Telemetry") { refreshStats() }
             }
 

@@ -19,6 +19,7 @@ final class AntigravityStreamClient {
         onConversationId: @escaping (String) -> Void,
         onTextDelta: @escaping (String) -> Void,
         onToolStep: @escaping (ACPToolCallPayload) -> Void,
+        onPlanUpdate: (([ACPPlanStep]) -> Void)? = nil,
         onComplete: @escaping (Result<ACPPromptResult, Error>) -> Void
     ) {
         let proc = ISHInteractiveProcess()
@@ -71,6 +72,11 @@ final class AntigravityStreamClient {
                             let idx = step["step_index"]?.intValue ?? 0
                             let tinfo = step["tool_info"]?.objectValue
                             let tname = step["tool_name"]?.stringValue ?? tinfo?["name"]?.stringValue ?? "tool"
+                            if tname == "update_steps",
+                               let rawSteps = tinfo?["parameters"]?.objectValue?["steps"]?.arrayValue {
+                                onPlanUpdate?(ACPPlanStep.parseList(rawSteps))
+                                return
+                            }
                             let state = step["state"]?.stringValue == "DONE" ? "completed" : "in_progress"
                             let paramsStr = tinfo?["parameters"]?.prettyString() ?? ""
                             let outStr = tinfo?["output"]?.stringValue ?? tinfo?["error"]?.objectValue?["message"]?.stringValue ?? ""

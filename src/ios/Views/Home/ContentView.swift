@@ -80,6 +80,15 @@ struct ContentView: View {
                     bootOverlay
                 }
             }
+            .onOpenURL { url in
+                guard url.scheme == "antigravity", url.host == "session" else { return }
+                let sid = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                openSession(sid, isSplit: isWide)
+            }
+            .onReceive(NotificationHelper.shared.$pendingOpenSessionId.compactMap { $0 }) { sid in
+                NotificationHelper.shared.pendingOpenSessionId = nil
+                openSession(sid, isSplit: isWide)
+            }
         }
         .tint(settings.accentChoice.color)
         .preferredColorScheme(settings.preferredColorScheme)
@@ -90,13 +99,16 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .inactive {
                 ChatViewModelStore.shared.checkpointAllActive()
+                BackgroundKeepAliveManager.shared.prepareForBackground()
             } else if phase == .background {
                 ChatViewModelStore.shared.checkpointAllActive()
                 store.flushTranscriptWrites()
+                BackgroundKeepAliveManager.shared.enterBackground()
                 if ISHKernel.shared.isBooted && settings.backgroundGovernorEnabled {
                     ISHKernel.shared.beginBackgroundCPUGovernor()
                 }
             } else if phase == .active {
+                BackgroundKeepAliveManager.shared.enterForeground()
                 if ISHKernel.shared.isBooted {
                     ISHKernel.shared.endBackgroundCPUGovernor()
                 }
@@ -544,6 +556,19 @@ struct ContentView: View {
         }
     }
 
+    private func openSession(_ sessionId: String, isSplit: Bool) {
+        guard !sessionId.isEmpty, store.session(for: sessionId) != nil else { return }
+        activeSheet = nil
+        showTerminal = false
+        if isSplit {
+            selectedSessionId = sessionId
+        } else {
+            var path = NavigationPath()
+            path.append(sessionId)
+            navigationPath = path
+        }
+    }
+
     private func createAndOpenNewChat(isSplit: Bool) {
         let s = store.createSession()
         if isSplit {
@@ -595,6 +620,7 @@ struct ContentView: View {
 
     private func groupByDate(_ items: [ChatSession]) -> [(title: String, items: [ChatSession])] {
         let cal = Calendar.current
+        let now = Date()
         var today: [ChatSession] = []
         var yesterday: [ChatSession] = []
         var week: [ChatSession] = []
@@ -603,7 +629,7 @@ struct ContentView: View {
         for s in items {
             if cal.isDateInToday(s.updatedAt) { today.append(s) }
             else if cal.isDateInYesterday(s.updatedAt) { yesterday.append(s) }
-            else if let days = cal.dateComponents([.day], from: s.updatedAt, to: Date()).day, days <= 7 { week.append(s) }
+            else if let days = cal.dateComponents([.day], from: s.updatedAt, to: now).day, days <= 7 { week.append(s) }
             else { older.append(s) }
         }
         var out: [(String, [ChatSession])] = []

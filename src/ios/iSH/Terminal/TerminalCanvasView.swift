@@ -246,11 +246,13 @@ final class TerminalScrollContainerView: UIView {
     /// when committedFrozenLength transitions from 0 to >0.
     private var committedHasConnector: Bool = false
 
-    // Pre-resolved fonts
+    // Pre-resolved fonts & reusable line styling
     private let regularFont: UIFont
     private let boldFont: UIFont
     private let italicFont: UIFont
     private let boldItalicFont: UIFont
+    private let lineParaStyle: NSParagraphStyle
+    private let cachedNewlineAttr: NSAttributedString
 
     /// Cache of glyph advances keyed by (character string, font pointer).
     /// Used to compute kern adjustments that snap every character to the grid.
@@ -262,14 +264,29 @@ final class TerminalScrollContainerView: UIView {
 
         let name = TerminalCellMetrics.fontName
         let size = TerminalCellMetrics.fontSize
-        self.regularFont = UIFont(name: name, size: size)
+        let regular = UIFont(name: name, size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: .regular)
+        self.regularFont = regular
         self.boldFont = UIFont(name: "\(name)-Bold", size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: .bold)
         self.italicFont = UIFont(name: "\(name)-Italic", size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: .regular)
         self.boldItalicFont = UIFont(name: "\(name)-BoldItalic", size: size)
             ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+
+        let metrics = TerminalCellMetrics.shared
+        let paraStyle = NSMutableParagraphStyle()
+        paraStyle.lineHeightMultiple = metrics.cellHeight / regular.lineHeight
+        paraStyle.lineSpacing = 0
+        paraStyle.paragraphSpacing = 0
+        paraStyle.paragraphSpacingBefore = 0
+        self.lineParaStyle = paraStyle
+        self.cachedNewlineAttr = NSAttributedString(string: "\n", attributes: [
+            .font: regular,
+            .foregroundColor: UIColor.clear,
+            .backgroundColor: TerminalPalette.defaultBackground,
+            .paragraphStyle: paraStyle
+        ])
 
         // Set up UIScrollView (outer scroll container)
         self.scrollView = UIScrollView()
@@ -691,19 +708,7 @@ final class TerminalScrollContainerView: UIView {
     /// Styled newline separator used between frozen prefix and live tail.
     /// Matches the per-line newlines produced inside buildRange.
     private func newlineAttrString() -> NSAttributedString {
-        let metrics = TerminalCellMetrics.shared
-        let paraStyle = NSMutableParagraphStyle()
-        let fontNaturalHeight = regularFont.lineHeight
-        paraStyle.lineHeightMultiple = metrics.cellHeight / fontNaturalHeight
-        paraStyle.lineSpacing = 0
-        paraStyle.paragraphSpacing = 0
-        paraStyle.paragraphSpacingBefore = 0
-        return NSAttributedString(string: "\n", attributes: [
-            .font: regularFont,
-            .foregroundColor: UIColor.clear,
-            .backgroundColor: TerminalPalette.defaultBackground,
-            .paragraphStyle: paraStyle
-        ])
+        cachedNewlineAttr
     }
 
     // MARK: - URL Link Detection
@@ -723,6 +728,9 @@ final class TerminalScrollContainerView: UIView {
     private func addURLLinks(_ str: NSMutableAttributedString) {
         guard let detector = Self.urlDetector, str.length > 0 else { return }
         let original = str.string
+        let utf8 = original.utf8
+        guard utf8.contains(0x3A), utf8.contains(0x2F),
+              utf8.contains(0x68) || utf8.contains(0x48) else { return }
         let plain = original as NSString
         let linkText = TerminalLinkText(original)
         let compactRange = NSRange(location: 0, length: linkText.utf16Count)
@@ -760,95 +768,124 @@ final class TerminalScrollContainerView: UIView {
     }
 
     /// Build an NSAttributedString for an arbitrary sequence of buffer lines.
-    /// `trailingNewline` controls whether the last line ends with "\n" — set
-    /// true when this segment will be followed by more content, false at the
-    /// very end of the output so the grid doesn't render an empty line.
+    /// Coalesces consecutive cells with matching style and zero kern into a single run.
     private func buildRange(lines: [[TerminalCell]], trailingNewline: Bool) -> NSAttributedString {
         let result = NSMutableAttributedString()
-
-        // Paragraph style for exact line height matching cell metrics.
-        // We use lineHeightMultiple to force the layout manager to use our
-        // exact cell height regardless of font metrics.
         let metrics = TerminalCellMetrics.shared
-        let paraStyle = NSMutableParagraphStyle()
-        let fontNaturalHeight = regularFont.lineHeight
-        paraStyle.lineHeightMultiple = metrics.cellHeight / fontNaturalHeight
-        paraStyle.lineSpacing = 0
-        paraStyle.paragraphSpacing = 0
-        paraStyle.paragraphSpacingBefore = 0
+        let paraStyle = lineParaStyle
+
+        var runText = ""
+        var hasRun = false
+        var runFg: TerminalColor = .default
+        var runBg: TerminalColor = .default
+        var runAttrFlags: TextAttributes = []
+        var runAttrs: [NSAttributedString.Key: Any] = [:]
+        var cachedFont: UIFont = regularFont
+
+        func flushRun() {
+            guard hasRun, !runText.isEmpty else { return }
+            result.append(NSAttributedString(string: runText, attributes: runAttrs))
+            runText.removeAll(keepingCapacity: true)
+            hasRun = false
+        }
+
+        func makeAttrs(
+            fgColor: TerminalColor,
+            bgColor: TerminalColor,
+            flags: TextAttributes
+        ) -> (UIFont, [NSAttributedString.Key: Any]) {
+            let isBold = flags.contains(.bold)
+            let isItalic = flags.contains(.italic)
+            let isInverse = flags.contains(.inverse)
+
+            var fg = TerminalPalette.resolve(fgColor, isForeground: true, bold: isBold)
+            var bg = TerminalPalette.resolve(bgColor, isForeground: false)
+            if isInverse { swap(&fg, &bg) }
+            if flags.contains(.hidden) { fg = bg }
+            if flags.contains(.dim) { fg = fg.withAlphaComponent(0.5) }
+
+            let font: UIFont
+            if isBold && isItalic {
+                font = boldItalicFont
+            } else if isBold {
+                font = boldFont
+            } else if isItalic {
+                font = italicFont
+            } else {
+                font = regularFont
+            }
+
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: fg,
+                .paragraphStyle: paraStyle
+            ]
+            // Only set explicit background for non-default colors so UITextView's
+            // selection highlight shows through on the default black background.
+            if bg != TerminalPalette.defaultBackground {
+                attrs[.backgroundColor] = bg
+            }
+            if flags.contains(.underline) {
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.underlineColor] = fg
+            }
+            if flags.contains(.strikethrough) {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+                attrs[.strikethroughColor] = fg
+            }
+            return (font, attrs)
+        }
 
         for (i, line) in lines.enumerated() {
+            if runText.capacity < line.count {
+                runText.reserveCapacity(line.count)
+            }
             for cell in line {
                 if cell.isWideTrailer { continue }
 
-                let isBold = cell.attributes.contains(.bold)
-                let isItalic = cell.attributes.contains(.italic)
-                let isInverse = cell.attributes.contains(.inverse)
+                let styleMatches = hasRun
+                    && cell.foreground == runFg
+                    && cell.background == runBg
+                    && cell.attributes == runAttrFlags
 
-                // Resolve colors
-                var fg = TerminalPalette.resolve(cell.foreground, isForeground: true, bold: isBold)
-                var bg = TerminalPalette.resolve(cell.background, isForeground: false)
-                if isInverse { swap(&fg, &bg) }
-                if cell.attributes.contains(.hidden) { fg = bg }
-                if cell.attributes.contains(.dim) { fg = fg.withAlphaComponent(0.5) }
-
-                // Pick font
                 let font: UIFont
-                if isBold && isItalic {
-                    font = boldItalicFont
-                } else if isBold {
-                    font = boldFont
-                } else if isItalic {
-                    font = italicFont
+                var cellAttrs: [NSAttributedString.Key: Any]
+                if styleMatches {
+                    font = cachedFont
+                    cellAttrs = runAttrs
                 } else {
-                    font = regularFont
-                }
-
-                var attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: fg,
-                    .paragraphStyle: paraStyle
-                ]
-                // Only set explicit background for non-default colors.
-                // Omitting it for the default black lets the UITextView's
-                // selection highlight show through — .backgroundColor on
-                // the attributed string paints over the system highlight.
-                if bg != TerminalPalette.defaultBackground {
-                    attrs[.backgroundColor] = bg
-                }
-
-                if cell.attributes.contains(.underline) {
-                    attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                    attrs[.underlineColor] = fg
-                }
-                if cell.attributes.contains(.strikethrough) {
-                    attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-                    attrs[.strikethroughColor] = fg
+                    let built = makeAttrs(fgColor: cell.foreground, bgColor: cell.background, flags: cell.attributes)
+                    font = built.0
+                    cellAttrs = built.1
                 }
 
                 // Snap glyph advance to the grid so cursor and text stay aligned.
-                // kern = (expectedCellWidth - actualGlyphAdvance)
                 let expectedAdvance = CGFloat(cell.width) * metrics.cellWidth
                 let actualAdvance = glyphAdvance(for: cell.character, glyph: cell.glyph, font: font)
                 let kern = expectedAdvance - actualAdvance
-                if abs(kern) > 0.01 {
-                    attrs[.kern] = kern
-                }
 
-                result.append(NSAttributedString(
-                    string: String(cell.character),
-                    attributes: attrs
-                ))
+                if abs(kern) > 0.01 {
+                    flushRun()
+                    cellAttrs[.kern] = kern
+                    result.append(NSAttributedString(string: String(cell.character), attributes: cellAttrs))
+                } else {
+                    if !styleMatches {
+                        flushRun()
+                        runFg = cell.foreground
+                        runBg = cell.background
+                        runAttrFlags = cell.attributes
+                        runAttrs = cellAttrs
+                        cachedFont = font
+                        hasRun = true
+                    }
+                    runText.append(cell.character)
+                }
             }
 
+            flushRun()
             let isLast = i == lines.count - 1
             if !isLast || trailingNewline {
-                result.append(NSAttributedString(string: "\n", attributes: [
-                    .font: regularFont,
-                    .foregroundColor: UIColor.clear,
-                    .backgroundColor: TerminalPalette.defaultBackground,
-                    .paragraphStyle: paraStyle
-                ]))
+                result.append(cachedNewlineAttr)
             }
         }
 

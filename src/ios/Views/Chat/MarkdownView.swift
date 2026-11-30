@@ -24,6 +24,7 @@ struct MarkdownView: View, Equatable {
                     proseBlock(md)
                 case .code(let lang, let code):
                     CodeBlockCard(language: lang, code: code, fontScale: fontScale)
+                        .equatable()
                 case .quote(let body):
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 2)
@@ -64,21 +65,63 @@ struct MarkdownView: View, Equatable {
         }
     }
 
+    private final class CachedAttributedString {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    private static let inlineCache: NSCache<NSString, CachedAttributedString> = {
+        let cache = NSCache<NSString, CachedAttributedString>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    private static let markdownOptions = AttributedString.MarkdownParsingOptions(
+        interpretedSyntax: .inlineOnlyPreservingWhitespace,
+        failurePolicy: .returnPartiallyParsedIfPossible
+    )
+
+    private static func hasPotentialInlineSyntax(_ input: String) -> Bool {
+        for byte in input.utf8 {
+            switch byte {
+            case 0x2A, 0x5F, 0x60, 0x5B, 0x5D, 0x7E, 0x5C, 0x3C, 0x26, 0x3A, 0x2E:
+                // * _ ` [ ] ~ \ < & : .
+                return true
+            default:
+                continue
+            }
+        }
+        return false
+    }
+
     private func inlineAttributed(_ input: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace,
-            failurePolicy: .returnPartiallyParsedIfPossible
-        )
-        return (try? AttributedString(markdown: input, options: options)) ?? AttributedString(input)
+        if !Self.hasPotentialInlineSyntax(input) {
+            return AttributedString(input)
+        }
+        let key = input as NSString
+        if let cached = Self.inlineCache.object(forKey: key) {
+            return cached.value
+        }
+        let parsed = (try? AttributedString(markdown: input, options: Self.markdownOptions)) ?? AttributedString(input)
+        let cost = input.utf8.count
+        if cost <= 64 * 1024 {
+            Self.inlineCache.setObject(CachedAttributedString(parsed), forKey: key, cost: cost)
+        }
+        return parsed
     }
 }
 
-private struct CodeBlockCard: View {
+private struct CodeBlockCard: View, Equatable {
     let language: String
     let code: String
     let fontScale: Double
     @ScaledMetric(relativeTo: .callout) private var codeSize = 13.0
     @State private var copied = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.language == rhs.language && lhs.code == rhs.code && lhs.fontScale == rhs.fontScale
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

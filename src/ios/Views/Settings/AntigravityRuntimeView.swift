@@ -135,9 +135,11 @@ struct AntigravityRuntimeView: View {
                         .autocorrectionDisabled()
                 }
 
-                Toggle("Skip Tool Permission Prompts", isOn: $settings.autoSkipPermissions)
-                    .onChange(of: settings.autoSkipPermissions) { _ in
-                        acp.stop()
+                Toggle("Auto-Allow Permissions", isOn: $settings.autoSkipPermissions)
+                    .onChange(of: settings.autoSkipPermissions) { enabled in
+                        if enabled {
+                            acp.approvePendingPermissions()
+                        }
                     }
             }
 

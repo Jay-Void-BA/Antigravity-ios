@@ -9,6 +9,44 @@ import Combine
 import UIKit
 #endif
 
+private final class AsyncJSONWriter<Value: Encodable & Sendable>: @unchecked Sendable {
+    private let url: URL
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var pending: Value?
+    private var scheduled = false
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+
+    init(url: URL, queue: DispatchQueue) {
+        self.url = url
+        self.queue = queue
+    }
+
+    func write(_ value: Value) {
+        lock.lock()
+        pending = value
+        let shouldSchedule = !scheduled
+        if shouldSchedule { scheduled = true }
+        lock.unlock()
+
+        guard shouldSchedule else { return }
+        queue.async {
+            self.lock.lock()
+            let latest = self.pending
+            self.pending = nil
+            self.scheduled = false
+            self.lock.unlock()
+            if let latest, let data = try? self.encoder.encode(latest) {
+                try? data.write(to: self.url, options: .atomic)
+            }
+        }
+    }
+}
+
 @MainActor
 final class ChatStore: ObservableObject {
     static let shared = ChatStore()
@@ -27,6 +65,9 @@ final class ChatStore: ObservableObject {
     private let sessionsURL: URL
     private let foldersURL: URL
     private let transcriptFiles: TranscriptFiles
+    private let metadataQueue = DispatchQueue(label: "io.github.jayvoidba.antigravity.metadata", qos: .utility)
+    private let sessionsWriter: AsyncJSONWriter<[ChatSession]>
+    private let foldersWriter: AsyncJSONWriter<[ChatFolder]>
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -35,6 +76,8 @@ final class ChatStore: ObservableObject {
         foldersURL = baseDir.appendingPathComponent("folders.json")
         let transcriptsDir = baseDir.appendingPathComponent("transcripts", isDirectory: true)
         transcriptFiles = TranscriptFiles(directory: transcriptsDir)
+        sessionsWriter = AsyncJSONWriter(url: sessionsURL, queue: metadataQueue)
+        foldersWriter = AsyncJSONWriter(url: foldersURL, queue: metadataQueue)
         try? FileManager.default.createDirectory(at: transcriptsDir, withIntermediateDirectories: true)
         loadAll()
     }
@@ -53,19 +96,11 @@ final class ChatStore: ObservableObject {
     }
 
     private func persistSessions() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(sessions) {
-            try? data.write(to: sessionsURL, options: .atomic)
-        }
+        sessionsWriter.write(sessions)
     }
 
     private func persistFolders() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(folders) {
-            try? data.write(to: foldersURL, options: .atomic)
-        }
+        foldersWriter.write(folders)
     }
 
     // MARK: - Sessions CRUD
@@ -89,11 +124,15 @@ final class ChatStore: ObservableObject {
         var copy = updated
         copy.updatedAt = Date()
         if let idx = sessions.firstIndex(where: { $0.id == copy.id }) {
-            sessions[idx] = copy
+            if idx == 0 {
+                sessions[0] = copy
+            } else {
+                sessions.remove(at: idx)
+                sessions.insert(copy, at: 0)
+            }
         } else {
             sessions.insert(copy, at: 0)
         }
-        sessions.sort { $0.updatedAt > $1.updatedAt }
         persistSessions()
     }
 
@@ -198,6 +237,7 @@ final class ChatStore: ObservableObject {
 
     func flushTranscriptWrites() {
         transcriptFiles.flush()
+        metadataQueue.sync {}
     }
 
     func exportMarkdown(for sessionId: String) async -> String {

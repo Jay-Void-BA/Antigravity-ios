@@ -5,7 +5,7 @@
 
 import Foundation
 
-struct ChatFolder: Identifiable, Codable, Equatable, Hashable {
+struct ChatFolder: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: String = UUID().uuidString
     var name: String
     var colorHex: String = "5856D6"
@@ -85,6 +85,7 @@ struct ChatSession: Identifiable, Codable, Equatable, Sendable {
     var totalInputTokens: Int = 0
     var totalOutputTokens: Int = 0
     var totalThoughtTokens: Int = 0
+    var planSteps: [ACPPlanStep]? = nil
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
 }

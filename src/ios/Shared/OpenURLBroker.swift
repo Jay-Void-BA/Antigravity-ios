@@ -7,6 +7,7 @@
 import Foundation
 import SwiftUI
 import SafariServices
+import Darwin
 
 #if compiler(>=6.0)
 extension URL: @retroactive Identifiable {
@@ -28,6 +29,8 @@ final class OpenURLBroker: ObservableObject {
     private var watchTimer: DispatchSourceTimer?
     private var lastBridgeTimestamp: Date = .distantPast
     private var lastURLString: String = ""
+    private lazy var bridgeURL: URL = RootfsManager.shared.dataPath.appendingPathComponent("tmp/.agy-open-url")
+    private lazy var bridgePath: String = bridgeURL.path
 
     private init() {}
 
@@ -58,8 +61,9 @@ final class OpenURLBroker: ObservableObject {
     /// so OAuth sign-in URLs launched by headless/ACP `agy` immediately open in Safari sheet.
     func startWatchingGuestBridgeFile() {
         guard watchTimer == nil else { return }
+        _ = bridgePath
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        timer.schedule(deadline: .now() + 0.5, repeating: 0.4)
+        timer.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(200))
         timer.setEventHandler { [weak self] in
             self?.pollBridgeFile()
         }
@@ -68,10 +72,9 @@ final class OpenURLBroker: ObservableObject {
     }
 
     private func pollBridgeFile() {
-        let bridgeURL = RootfsManager.shared.dataPath.appendingPathComponent("tmp/.agy-open-url")
+        guard access(bridgePath, F_OK) == 0 else { return }
         let fm = FileManager.default
-        guard fm.fileExists(atPath: bridgeURL.path),
-              let attrs = try? fm.attributesOfItem(atPath: bridgeURL.path),
+        guard let attrs = try? fm.attributesOfItem(atPath: bridgePath),
               let mdate = attrs[.modificationDate] as? Date,
               mdate > lastBridgeTimestamp,
               let raw = try? String(contentsOf: bridgeURL, encoding: .utf8) else {

@@ -18,7 +18,10 @@ struct ChatView: View {
     @State private var showFileBrowserSheet = false
     @State private var showTokenUsageSheet = false
     @State private var showPermissionReview = false
-    @State private var isNearLatest = true
+    @State private var isFollowingLatest = true
+    @State private var showJumpToLatest = false
+    @State private var anchorTopY: CGFloat?
+    @State private var lastViewportHeight: CGFloat?
     @State private var showWorkspaceAlert = false
     @State private var workspaceDraft = ""
 
@@ -69,6 +72,11 @@ struct ChatView: View {
             transcript
 
             Divider()
+            if !vm.planSteps.isEmpty {
+                PlanStepsBarView(steps: vm.planSteps)
+                    .equatable()
+                Divider()
+            }
             if !vm.pendingPermissions.isEmpty {
                 permissionReviewButton
                 Divider()
@@ -132,6 +140,21 @@ struct ChatView: View {
                         Label("Copy Conversation Markdown", systemImage: "doc.on.doc")
                     }
                     Divider()
+                    Toggle(isOn: $settings.autoScrollEnabled) {
+                        Label("Auto-Scroll", systemImage: "arrow.down.to.line")
+                    }
+                    Toggle(isOn: Binding(
+                        get: { settings.autoSkipPermissions },
+                        set: { enabled in
+                            settings.autoSkipPermissions = enabled
+                            if enabled {
+                                AntigravityACPClient.shared.approvePendingPermissions()
+                            }
+                        }
+                    )) {
+                        Label("Auto-Allow Permissions", systemImage: "checkmark.shield")
+                    }
+                    Divider()
                     Button(role: .destructive) {
                         vm.inputText = "/clear"
                         vm.sendMessage()
@@ -189,10 +212,15 @@ struct ChatView: View {
         case latest
     }
 
-    private struct LatestDistanceKey: PreferenceKey {
-        static var defaultValue: CGFloat? { nil }
+    private struct TranscriptMetrics: Equatable {
+        let topY: CGFloat
+        let distanceFromBottom: CGFloat
+    }
 
-        static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+    private struct TranscriptMetricsKey: PreferenceKey {
+        static var defaultValue: TranscriptMetrics? { nil }
+
+        static func reduce(value: inout TranscriptMetrics?, nextValue: () -> TranscriptMetrics?) {
             value = nextValue() ?? value
         }
     }
@@ -216,6 +244,7 @@ struct ChatView: View {
                                     fontScale: settings.fontScale,
                                     onTapToolDetail: { detailToolBlock = $0 }
                                 )
+                                .equatable()
                                 .id(message.id)
                             }
                         }
@@ -224,16 +253,21 @@ struct ChatView: View {
                             PermissionCardView(request: request) { vm.respondPermission(request, option: $0) }
                         }
 
-                        Color.clear.frame(height: 12)
-                            .background {
-                                GeometryReader { end in
-                                    Color.clear.preference(
-                                        key: LatestDistanceKey.self,
-                                        value: end.frame(in: .named(TranscriptPosition.viewport)).maxY - viewport.size.height
-                                    )
-                                }
-                            }
+                        Color.clear
+                            .frame(height: 12)
                             .id(TranscriptPosition.latest)
+                    }
+                    .background {
+                        GeometryReader { content in
+                            let frame = content.frame(in: .named(TranscriptPosition.viewport))
+                            Color.clear.preference(
+                                key: TranscriptMetricsKey.self,
+                                value: TranscriptMetrics(
+                                    topY: frame.minY,
+                                    distanceFromBottom: frame.maxY - viewport.size.height
+                                )
+                            )
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
@@ -241,8 +275,13 @@ struct ChatView: View {
                 .coordinateSpace(name: TranscriptPosition.viewport)
                 .scrollDismissesKeyboard(.interactively)
                 .overlay(alignment: .bottomTrailing) {
-                    if !isNearLatest && !vm.messages.isEmpty {
-                        Button { scrollToLatest(proxy, animated: true) } label: {
+                    if showJumpToLatest && !vm.messages.isEmpty {
+                        Button {
+                            anchorTopY = nil
+                            isFollowingLatest = true
+                            showJumpToLatest = false
+                            scrollToLatest(proxy, animated: true)
+                        } label: {
                             Label("Jump to Latest", systemImage: "arrow.down")
                                 .labelStyle(.iconOnly)
                                 .font(.system(size: 16, weight: .semibold))
@@ -254,22 +293,75 @@ struct ChatView: View {
                         .padding(12)
                     }
                 }
-                .onPreferenceChange(LatestDistanceKey.self) { [nearLatest = $isNearLatest] distance in
-                    let near = (distance ?? .infinity) <= 72
-                    if nearLatest.wrappedValue != near { nearLatest.wrappedValue = near }
+                .onPreferenceChange(TranscriptMetricsKey.self) { metrics in
+                    guard let metrics else { return }
+                    let atBottom = metrics.distanceFromBottom <= 44
+                    if atBottom {
+                        anchorTopY = metrics.topY
+                        if !isFollowingLatest { isFollowingLatest = true }
+                        if showJumpToLatest { showJumpToLatest = false }
+                        return
+                    }
+                    if isFollowingLatest {
+                        if let anchor = anchorTopY {
+                            if metrics.topY < anchor {
+                                anchorTopY = metrics.topY
+                            } else if metrics.topY > anchor + 16 {
+                                isFollowingLatest = false
+                            }
+                        } else {
+                            anchorTopY = metrics.topY
+                        }
+                    }
+                    let shouldShow = (!isFollowingLatest || !settings.autoScrollEnabled) && metrics.distanceFromBottom > 72
+                    if showJumpToLatest != shouldShow {
+                        showJumpToLatest = shouldShow
+                    }
                 }
                 .onChange(of: vm.messages.count) { count in
-                    if count > 0 { scrollToLatest(proxy, animated: true) }
+                    anchorTopY = nil
+                    isFollowingLatest = true
+                    showJumpToLatest = false
+                    if count > 0 {
+                        scrollToLatest(proxy, animated: !vm.isLoadingHistory)
+                    }
                 }
-                .onChange(of: vm.messages.last?.blocks.last?.content.utf8.count) { _ in
-                    if isNearLatest { scrollToLatest(proxy) }
+                .onChange(of: vm.isLoadingHistory) { loading in
+                    if !loading && !vm.messages.isEmpty {
+                        anchorTopY = nil
+                        isFollowingLatest = true
+                        showJumpToLatest = false
+                        scrollToLatest(proxy)
+                        DispatchQueue.main.async { scrollToLatest(proxy) }
+                    }
                 }
-                .onChange(of: vm.pendingPermissions.last?.id) { _ in
-                    if isNearLatest { scrollToLatest(proxy, animated: true) }
+                .onChange(of: vm.transcriptRevision) { _ in
+                    if settings.autoScrollEnabled && isFollowingLatest && !vm.messages.isEmpty {
+                        scrollToLatest(proxy)
+                    }
+                }
+                .onChange(of: vm.pendingPermissions.count) { count in
+                    if count > 0 && settings.autoScrollEnabled && isFollowingLatest {
+                        scrollToLatest(proxy, animated: true)
+                    }
+                }
+                .onChange(of: viewport.size.height) { newHeight in
+                    if let prev = lastViewportHeight, newHeight < prev,
+                       settings.autoScrollEnabled && isFollowingLatest && !vm.messages.isEmpty {
+                        scrollToLatest(proxy)
+                    }
+                    lastViewportHeight = newHeight
                 }
                 .onAppear {
+                    NotificationHelper.shared.activeVisibleSessionId = vm.sessionId
+                    lastViewportHeight = viewport.size.height
                     if !vm.messages.isEmpty {
                         DispatchQueue.main.async { scrollToLatest(proxy) }
+                    }
+                }
+                .onDisappear {
+                    if NotificationHelper.shared.activeVisibleSessionId == vm.sessionId {
+                        NotificationHelper.shared.activeVisibleSessionId = nil
                     }
                 }
             }

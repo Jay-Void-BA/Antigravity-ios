@@ -65,12 +65,29 @@ struct AppearanceSettingsView: View {
                     Slider(value: $settings.fontScale, in: 0.85...1.35, step: 0.05)
                 }
                 Toggle("Place Floating Buttons on Left", isOn: $settings.fabOnLeft)
+                Toggle("Auto-Scroll in Chat", isOn: $settings.autoScrollEnabled)
             }
 
-            Section("Background & Notifications") {
+            Section {
+                Toggle("Background Keep-Alive", isOn: $settings.backgroundKeepAliveEnabled)
+                    .onChange(of: settings.backgroundKeepAliveEnabled) { enabled in
+                        if !enabled {
+                            BackgroundKeepAliveManager.shared.stop()
+                        }
+                    }
+                Toggle("Live Activities", isOn: $settings.liveActivitiesEnabled)
+                    .onChange(of: settings.liveActivitiesEnabled) { enabled in
+                        if !enabled {
+                            LiveActivityManager.shared.endAll()
+                        }
+                    }
                 Toggle("Background CPU Governor", isOn: $settings.backgroundGovernorEnabled)
                 Toggle("Notify on Turn Completion", isOn: $settings.notifyOnCompletion)
                 Toggle("Notify on Permission Approval", isOn: $settings.notifyOnPermission)
+            } header: {
+                Text("Background & Notifications")
+            } footer: {
+                Text("Background Keep-Alive uses silent audio mixed with other media so local Alpine Linux and Antigravity tasks continue running while the app is in the background.")
             }
         }
         .navigationTitle(AppLocalized("Appearance"))

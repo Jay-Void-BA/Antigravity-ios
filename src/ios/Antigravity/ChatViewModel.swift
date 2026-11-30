@@ -31,6 +31,7 @@ final class ChatViewModelStore {
         if let vm = cache.removeValue(forKey: sessionId) {
             vm.abandonTurn()
         }
+        LiveActivityManager.shared.end(sessionId: sessionId, immediate: true)
         accessOrder.removeAll { $0 == sessionId }
     }
 
@@ -69,8 +70,12 @@ final class ChatViewModel: ObservableObject {
 
     @Published var session: ChatSession
     @Published private(set) var messages: [ChatMessage] = [] {
-        didSet { hasUnqueuedTranscriptChanges = true }
+        didSet {
+            hasUnqueuedTranscriptChanges = true
+            transcriptRevision &+= 1
+        }
     }
+    private(set) var transcriptRevision: UInt64 = 0
     @Published private(set) var isLoadingHistory = true
     @Published var inputText: String = ""
     @Published var pendingAttachments: [ChatAttachment] = []
@@ -90,6 +95,7 @@ final class ChatViewModel: ObservableObject {
     @Published var selectedMode: String
     @Published var contextWindow = ACPContextWindow()
     @Published var pendingPermissions: [ACPPendingPermission] = []
+    @Published private(set) var planSteps: [ACPPlanStep] = []
 
     // Slash & @-mention popups
     @Published var showSlashMenu = false
@@ -129,6 +135,7 @@ final class ChatViewModel: ObservableObject {
         self.selectedModel = existing.modelId
         self.selectedThoughtLevel = existing.thoughtLevel
         self.selectedMode = existing.modeId
+        self.planSteps = existing.planSteps ?? []
         subscribeACPEvents()
         historyLoadTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
@@ -260,6 +267,9 @@ final class ChatViewModel: ObservableObject {
             messages.removeAll()
             acpSessionId = nil
             session.acpSessionId = nil
+            planSteps = []
+            session.planSteps = nil
+            LiveActivityManager.shared.end(sessionId: sessionId, immediate: true)
             checkpointNow()
             ChatStore.shared.updateSession(session)
             return
@@ -284,6 +294,7 @@ final class ChatViewModel: ObservableObject {
 
         isStreaming = true
         ChatStore.shared.activeSessionIds.insert(sessionId)
+        syncLiveActivity(phase: "running", urgent: true)
 
         let id = UUID()
         let transport = AppSettings.shared.engineTransport
@@ -489,6 +500,10 @@ final class ChatViewModel: ObservableObject {
                 guard let self, self.turnId == id else { return }
                 self.upsertToolCall(payload)
             },
+            onPlanUpdate: { [weak self] steps in
+                guard let self, self.turnId == id else { return }
+                self.updatePlanSteps(steps)
+            },
             onComplete: { [weak self] result in
                 guard let self, self.turnId == id else { return }
                 switch result {
@@ -556,6 +571,9 @@ final class ChatViewModel: ObservableObject {
         if pendingPermissions.isEmpty {
             ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
         }
+        if isStreaming {
+            syncLiveActivity(phase: pendingPermissions.isEmpty ? "running" : "approval", urgent: true)
+        }
     }
 
     private func clearPendingPermissions() {
@@ -597,7 +615,22 @@ final class ChatViewModel: ObservableObject {
                 flushPendingDeltas()
                 pendingPermissions.append(req)
                 ChatStore.shared.pendingApprovalSessionIds.insert(sessionId)
+                syncLiveActivity(phase: "approval", detailOverride: req.toolCall.title, urgent: true)
             }
+
+        case .permissionResolved(let rpcId, let sid):
+            guard sid == acpSessionId else { return }
+            pendingPermissions.removeAll { $0.rpcId == rpcId }
+            if pendingPermissions.isEmpty {
+                ChatStore.shared.pendingApprovalSessionIds.remove(sessionId)
+            }
+            if isStreaming {
+                syncLiveActivity(phase: pendingPermissions.isEmpty ? "running" : "approval", urgent: true)
+            }
+
+        case .planUpdate(let sid, let steps):
+            guard matchesSession(sid) else { return }
+            updatePlanSteps(steps)
 
         case .availableCommands(let sid, let cmds):
             guard matchesSession(sid) else { return }
@@ -740,6 +773,46 @@ final class ChatViewModel: ObservableObject {
             ))
         }
         scheduleCheckpointSave()
+        if isStreaming {
+            syncLiveActivity(
+                phase: pendingPermissions.isEmpty ? "running" : "approval",
+                detailOverride: payload.title.isEmpty ? payload.name : payload.title
+            )
+        }
+    }
+
+    private func updatePlanSteps(_ steps: [ACPPlanStep]) {
+        guard planSteps != steps else { return }
+        planSteps = steps
+        session.planSteps = steps.isEmpty ? nil : steps
+        ChatStore.shared.updateSession(session)
+        if isStreaming || !pendingPermissions.isEmpty {
+            syncLiveActivity(phase: pendingPermissions.isEmpty ? "running" : "approval", urgent: true)
+        }
+    }
+
+    private func syncLiveActivity(phase: String, detailOverride: String? = nil, urgent: Bool = false) {
+        let completed = planSteps.reduce(0) { $0 + ($1.status == .done || $1.status == .skipped ? 1 : 0) }
+        let statusText: String
+        if phase == "approval" {
+            statusText = AppLocalized("Approval Needed")
+        } else if let active = planSteps.first(where: { $0.status == .inProgress }) {
+            statusText = active.title
+        } else {
+            statusText = statusMessage ?? AppLocalized("Working...")
+        }
+        let detail = detailOverride ?? pendingPermissions.first?.toolCall.title ?? ""
+        LiveActivityManager.shared.startOrUpdate(
+            sessionId: sessionId,
+            sessionTitle: session.title,
+            phase: phase,
+            statusText: statusText,
+            detailText: detail,
+            completedSteps: completed,
+            totalSteps: planSteps.count,
+            pendingApprovals: pendingPermissions.count,
+            urgent: urgent
+        )
     }
 
     private func recordUsage(_ usage: ACPUsage?) {
@@ -777,8 +850,31 @@ final class ChatViewModel: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !preview.isEmpty {
                 session.lastMessagePreview = String(preview.prefix(120))
-                NotificationHelper.shared.notifyTurnFinished(title: session.title, preview: preview)
+                NotificationHelper.shared.notifyTurnFinished(title: session.title, preview: preview, sessionId: sessionId)
             }
+        }
+
+        let completedSteps = planSteps.reduce(0) { $0 + ($1.status == .done || $1.status == .skipped ? 1 : 0) }
+        if cancelled {
+            LiveActivityManager.shared.end(sessionId: sessionId, immediate: true)
+        } else if let error, !error.isEmpty {
+            LiveActivityManager.shared.end(
+                sessionId: sessionId,
+                phase: "error",
+                statusText: AppLocalized("Failed"),
+                detailText: error,
+                completedSteps: completedSteps,
+                totalSteps: planSteps.count
+            )
+        } else {
+            LiveActivityManager.shared.end(
+                sessionId: sessionId,
+                phase: "done",
+                statusText: AppLocalized("Completed"),
+                detailText: session.lastMessagePreview,
+                completedSteps: completedSteps,
+                totalSteps: planSteps.count
+            )
         }
 
         activeAssistantMessageId = nil

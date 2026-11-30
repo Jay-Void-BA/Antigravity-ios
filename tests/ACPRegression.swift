@@ -118,6 +118,59 @@ struct ACPRegression {
         try require(outcome(process, id: "42")?["optionId"] == "deny", "Deny did not return the string request ID")
         try require(store.pendingApprovalSessionIds.isEmpty, "Resolved approvals left sidebar badges")
 
+        try update(session: "first", kind: "plan", fields: [
+            "entries": [
+                ["content": "Inspect repo", "status": "completed"],
+                ["content": "Ship fix", "status": "in_progress"]
+            ]
+        ], on: process)
+        try require(first.planSteps.map(\.title) == ["Inspect repo", "Ship fix"] &&
+                    first.planSteps.map(\.status) == [.done, .inProgress],
+                    "ACP plan update did not update live steps")
+
+        try update(session: "first", kind: "tool_call", fields: [
+            "toolCallId": "steps-1", "name": "update_steps", "title": "Update steps",
+            "rawInput": ["steps": [
+                ["title": "Inspect repo", "status": "done"],
+                ["title": "Ship fix", "status": "done"]
+            ]]
+        ], on: process)
+        try update(session: "first", kind: "tool_call_update", fields: [
+            "toolCallId": "steps-1", "status": "completed"
+        ], on: process)
+        try require(first.planSteps.map(\.status) == [.done, .done] &&
+                    !first.messages.last!.blocks.contains { $0.toolCallId == "steps-1" },
+                    "update_steps tool call did not sync steps cleanly")
+
+        let notificationsBeforeAutoAllow = NotificationHelper.shared.permissions.count
+        AppSettings.shared.autoSkipPermissions = true
+        try permission(id: "auto-allow-1", session: "first", on: process)
+        try require(outcome(process, id: "auto-allow-1")?["optionId"] == "allow" &&
+                    first.pendingPermissions.isEmpty &&
+                    NotificationHelper.shared.permissions.count == notificationsBeforeAutoAllow,
+                    "Auto-allow did not immediately approve incoming permission")
+        try permission(id: "reject-only", session: "first", options: [
+            ["optionId": "deny", "name": "Deny", "kind": "reject_once"]
+        ], on: process)
+        try require(first.pendingPermissions.count == 1, "Auto-allow approved a reject-only request")
+        try require(AntigravityACPClient.shared.respondPendingPermission(idKey: "reject-only", allow: false),
+                    "Notification deny action failed to respond to pending permission")
+        try require(outcome(process, id: "reject-only")?["optionId"] == "deny" &&
+                    first.pendingPermissions.isEmpty,
+                    "Notification deny action did not clear pending permission")
+        AppSettings.shared.autoSkipPermissions = false
+
+        try permission(id: "approve-existing", session: "first", on: process)
+        try require(first.pendingPermissions.count == 1 &&
+                    LiveActivityManager.shared.activePhases[first.sessionId] == "approval",
+                    "Pending permission did not transition Live Activity to approval phase")
+        AntigravityACPClient.shared.approvePendingPermissions()
+        try require(outcome(process, id: "approve-existing")?["optionId"] == "allow" &&
+                    first.pendingPermissions.isEmpty &&
+                    store.pendingApprovalSessionIds.isEmpty &&
+                    LiveActivityManager.shared.activePhases[first.sessionId] == "running",
+                    "approvePendingPermissions did not resolve waiting approvals")
+
         try update(session: "first", kind: "tool_call", fields: [
             "toolCallId": "command", "title": "printf", "rawInput": ["command": "printf"], "kind": "execute"
         ], on: process)

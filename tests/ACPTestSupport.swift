@@ -65,7 +65,7 @@ enum EngineTransportMode { case acp, streamJSON }
 @MainActor
 final class AppSettings {
     static let shared = AppSettings()
-    let autoSkipPermissions = false
+    var autoSkipPermissions = false
     let defaultWorkspace = "/root/workspace"
     var engineTransport = EngineTransportMode.acp
 }
@@ -94,9 +94,37 @@ final class OpenURLBroker {
 final class NotificationHelper {
     static let shared = NotificationHelper()
     var permissions: [String] = []
+    var removedPermissions: [String] = []
     var completions: [String] = []
-    func notifyPermissionNeeded(toolTitle: String) { permissions.append(toolTitle) }
-    func notifyTurnFinished(title: String, preview: String) { completions.append(preview) }
+    func notifyPermissionNeeded(toolTitle: String, acpSessionId: String? = nil, permissionId: String? = nil) {
+        permissions.append(toolTitle)
+    }
+    func removePermissionNotification(permissionId: String) {
+        removedPermissions.append(permissionId)
+    }
+    func notifyTurnFinished(title: String, preview: String, sessionId: String? = nil) {
+        completions.append(preview)
+    }
+}
+
+@MainActor
+final class LiveActivityManager {
+    static let shared = LiveActivityManager()
+    var activePhases: [String: String] = [:]
+    func startOrUpdate(
+        sessionId: String, sessionTitle: String, phase: String, statusText: String,
+        detailText: String, completedSteps: Int, totalSteps: Int, pendingApprovals: Int,
+        urgent: Bool = false
+    ) {
+        activePhases[sessionId] = phase
+    }
+    func end(
+        sessionId: String, phase: String? = nil, statusText: String? = nil,
+        detailText: String? = nil, completedSteps: Int = 0, totalSteps: Int = 0,
+        immediate: Bool = false
+    ) {
+        activePhases.removeValue(forKey: sessionId)
+    }
 }
 
 @MainActor
